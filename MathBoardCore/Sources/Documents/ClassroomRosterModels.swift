@@ -6,7 +6,7 @@
 import Foundation
 import Observation
 
-enum ClassroomColor: Int, Codable, CaseIterable {
+enum ClassroomColor: Int, Codable, CaseIterable, Sendable {
     case sky = 0
     case violet = 1
     case rose = 2
@@ -40,7 +40,7 @@ enum ClassroomColor: Int, Codable, CaseIterable {
     }
 }
 
-struct Classroom: Identifiable, Codable, Hashable {
+struct Classroom: Identifiable, Codable, Hashable, Sendable {
     var id: UUID
     var name: String
     var alternateIDPrefix: String
@@ -100,7 +100,7 @@ struct Classroom: Identifiable, Codable, Hashable {
     }
 }
 
-struct RosterStudent: Identifiable, Codable, Hashable {
+struct RosterStudent: Identifiable, Codable, Hashable, Sendable {
     var id: UUID
     var firstName: String
     var lastName: String

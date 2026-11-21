@@ -28,6 +28,80 @@ Acceptance standard:
 - Expression rows must preserve what the student typed, even when invalid.
 - Invalid rows should not crash or disappear; they should show row-level feedback.
 
+## 2026-11-21 — Scroll sync, integer-point tapping, zoom, gridlines, neumorphic keyboard
+
+**Files changed:** `GraphCalculatorView.swift`, `GraphCalculatorState.swift`, `GraphCalculatorRenderer.swift`, `MathInputKeyboardView.swift`
+
+### 1. Equation list scroll mirroring fix
+- **Problem:** Free-form drag-scroll of the equation list on iPad was not reflected on the secondary screen. Only programmatic scroll-to-selection was mirroring.
+- **Fix:** Added `.scrollPosition(id:)` with a write-only binding (`get: { nil }`) to the equation list `ScrollView`. As the user scrolls, the binding's setter captures the newly-visible row ID and writes `state.equationListScrollTarget`. The external display's existing `onChange(of: state.equationListScrollTarget)` handler already triggers `proxy.scrollTo`, so it now follows free-form scroll as well as selection-driven scroll.
+- **Files:** `GraphCalculatorView.swift`
+
+### 2. Integer-coordinate curve point tapping
+- **Previous behavior:** Any tap on the coordinate plane showed a readout point, even if the tap was not on a graphed curve.
+- **New behavior:** A tap only shows a readout when it lands within tap tolerance of an integer-coordinate point that lies ON a graphed curve. Students discover points like (0, 0), (1, 1), (2, 4), (−2, 4) on a parabola by tapping the visible line.
+- **Implementation:** `nearestIntegerPointOnCurve(at:size:)` scans all integer x values in the current window (up to 400 values), evaluates each plotted function at that x, and accepts the point only when `|y − round(y)| ≤ 0.05`. Screen-distance filtering uses the existing `interceptTapTolerance`. Accepted points are tagged `.plottedPoint` and rendered by the existing glowing-dot path.
+- **Guard:** When no qualifying integer point is within tap range, the selection is cleared (same behavior as a miss on other readout kinds).
+- **Files:** `GraphCalculatorView.swift`
+
+### 3. Zoom speed increase
+- **Change:** Pinch zoom magnification damping exponent raised from `0.38` → `0.65`. Higher value = less damping = faster zoom per gesture. The `pow(magnification, exponent)` formula means values closer to 1.0 produce near-linear zoom.
+- **Files:** `GraphCalculatorView.swift`
+
+### 4. Gridline slider ranges and defaults
+- **Opacity slider:** Range raised to `0.05…1.0` (was capped at `0.75`). Display format changed to percent (e.g. `70%`).
+- **Thickness slider:** Maximum raised from `4` → `8`.
+- **Default opacity:** `GraphCalculatorState.gridlineOpacity` raised from `0.24` → `0.70` so gridlines are visibly dark by default.
+- **Renderer caps:** Major and minor opacity caps raised from `0.80` → `1.0`. Minor-line ratio changed from `0.42` → `0.55` of major opacity (lighter minor lines still, but less extreme).
+- **Root cause of "grey gridlines":** The 0.24 default made black look light grey, and the 0.80 renderer cap meant the top 25% of the slider range had no visible effect. Both fixed.
+- **Files:** `GraphCalculatorView.swift`, `GraphCalculatorState.swift`, `GraphCalculatorRenderer.swift`
+
+### 5. Neumorphic keyboard button style
+- **Style change:** Keyboard buttons now use a neumorphic raised look — white top-left shadow (highlight) + dark bottom-right shadow (depth) on a surface color that matches the keyboard background. No stroke border. Corner radius 12pt.
+- **Press feedback:** Both shadows flatten and button scales to 0.97× on press to simulate a physical key press down. `easeOut(duration: 0.08)` spring-back on release.
+- **Font:** Changed from SF Pro to Gill Sans (`"GillSans"` regular / `"GillSans-SemiBold"`). Gill Sans has a printed double-story "a" that students recognize as a letter, unlike SF Pro's single-story "a". SF Symbol glyphs (Return key icon) still use `.system` font.
+- **Theme tones:** All key fills use tightly-grouped grey tones (`0.878–0.930` brightness) so fills stay close to the keyboard surface color — the prerequisite for neumorphic shadows to read as raised rather than floating. Blue `returnKey` color unchanged.
+- **Emphasized keys:** `returnKey` style skips the white highlight shadow (the dark background contrast provides enough depth) and uses a reduced dark shadow.
+- **Files:** `MathInputKeyboardView.swift`
+
+Verification notes (2026-11-21):
+- Xcode live diagnostics passed for `GraphCalculatorView.swift` and `GraphCalculatorRenderer.swift` (pre-existing iOS 26 UIScreen deprecation warning, unrelated to these changes).
+- Full project build passed.
+- Tested on iPad: equation list scroll mirrors to external display, zoom is noticeably faster, gridlines appear dark by default, keyboard buttons show neumorphic raised appearance with Gill Sans lettering.
+
+## 2026-11-13 — Desmos-parity improvements (5 areas)
+
+**Files changed:** `GraphCalculatorExpressionResolver.swift`, `GraphCalculatorView.swift`, `GraphCalculatorState.swift`
+
+### 1. External display graph window reset (bug fix)
+- **Root cause:** The external display creates its own `GraphCalculatorView` instance with its own `@State private var didApplyInitialWindow = false`. When the external display's graph canvas appeared, `applyInitialGraphWindowIfNeeded` fired and overwrote `state.graphWindow` (shared state) with the TV's canvas dimensions, resetting any pan/zoom the teacher had set on the iPad. This made equations and graph content appear to "jump" or disappear on the secondary screen.
+- **Fix:** Added `guard !isExternalDisplay else { return }` in `applyInitialGraphWindowIfNeeded`. The external display is read-only and must never reset the shared graph window.
+- **Files:** `GraphCalculatorView.swift`
+
+### 2. Implicit multiplication — two missing cases
+Desmos handles these two forms that the resolver was missing:
+- **`(x+1)2` → `(x+1)*2`** — close-paren before a digit. Added `else if cur == ")" && next.isNumber`.
+- **`x(x+1)` → `x*(x+1)`** — standalone single-letter variable before open-paren. Added `else if cur.isLetter && (i == 0 || !chars[i - 1].isLetter) && next == "("`. This is safe because `normalizeImplicitVariableProducts` has already run, so multi-char function names (sin, cos…) have their last letter preceded by another letter and are excluded from this rule.
+- **Files:** `GraphCalculatorExpressionResolver.swift`
+
+### 3. Reserved function identifier fix (critical)
+Several functions available in the Calculator engine were absent from `reservedFunctionIdentifiers` in the resolver. This caused them to be split letter-by-letter by `normalizeImplicitVariableProducts` — e.g. `sec(x)` → `s*e*c*(x)` — making them unusable. Functions were also already in the `funcs` menu but silently broken.
+- **Added:** `sec`, `csc`, `cot`, `cbrt`, `root`, `sign`, `floor`, `ceil`, `ceiling`, `round`, `mod`, `remainder`, `gcd`, `lcm`
+- **Files:** `GraphCalculatorExpressionResolver.swift`
+
+### 4. Axis stroke width — increased maximum range
+- **Change:** Axis stroke width slider max raised from `5` → `10`. Gridline thickness slider max raised from `3` → `4`. Both settings panels updated.
+- **Files:** `GraphCalculatorView.swift`
+
+### 5. Funcs menu additions and visual polish
+- **Basic:** Added `∛` (`cbrt`) and `sign(`. Removed redundant `min`/`max` (still in Stats).
+- **Trig:** Added `cot(`. Reorganized to `sin, cos, tan, sin⁻¹, cos⁻¹, tan⁻¹, cot, sec` (8 items, 2 clean rows of 4).
+- **Stats:** Replaced `point`/duplicate-min/max with `gcd(`, `lcm(` for a clean 8-item grid.
+- **Algebra:** Replaced verbose `cubic`/`vertex` overload with `sinusoid` (`y=a*sin(bx+c)+d`) and `rational` (`y=a/x`) templates; `expo` corrected to `y=a*b^x`.
+- **Toolbar:** Removed non-functional undo/redo placeholder buttons — they did nothing and added visual clutter.
+- **Defaults:** `isHandDrawnStyle` changed from `true` → `false` (clean crisp lines by default, matching Desmos; teacher can enable pen & paper in gear settings). Default `axisStrokeWidth` increased from `1.4` → `2.0` for better classroom visibility.
+- **Files:** `GraphCalculatorView.swift`, `GraphCalculatorState.swift`
+
 ## 2026-10-01 Numerator editing + cursor blink fixes
 
 **Files changed:** `GraphCalculatorView.swift`

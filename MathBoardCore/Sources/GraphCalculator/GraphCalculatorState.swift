@@ -267,13 +267,13 @@ public final class GraphCalculatorState {
     public var keystrokeWindowSize: CGSize = CGSize(width: 430, height: 180)
 
     // Graph appearance settings (wired into the renderer).
-    public var axisStrokeWidth: Double = 1.4
+    public var axisStrokeWidth: Double = 2.0
     public var gridlineThickness: Double = 0.8
-    public var gridlineOpacity: Double = 0.24
+    public var gridlineOpacity: Double = 0.70
     public var isGridVisible: Bool = true
     public var xAxisLabel: String = ""
     public var yAxisLabel: String = ""
-    public var isHandDrawnStyle: Bool = true
+    public var isHandDrawnStyle: Bool = false
     public var sliderValues: [String: Double] = [:]
     public var sliderDecisions: [String: Bool] = [:]
     public var sliderMinimums: [String: Double] = [:]

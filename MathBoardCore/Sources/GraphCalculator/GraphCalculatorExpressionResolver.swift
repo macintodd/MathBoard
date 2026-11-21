@@ -418,6 +418,15 @@ enum GraphCalculatorExpressionResolver {
             let startsImplicitProduct = next == "(" || (next.isLetter && !isScientificNotationMarker(next, after: cur, next: nextNext))
             if (cur.isNumber || cur == ")") && startsImplicitProduct {
                 result.append("*")
+            } else if cur == ")" && next.isNumber {
+                // (x+1)2 → (x+1)*2
+                result.append("*")
+            } else if cur.isLetter && (i == 0 || !chars[i - 1].isLetter) && next == "(" {
+                // Standalone single-letter variable before paren: x(x+1) → x*(x+1), a(x+1) → a*(x+1).
+                // Safe because normalizeImplicitVariableProducts has already run, so multi-char
+                // function names like sin/cos remain as one token and their last letter is NOT
+                // standalone (it is preceded by another letter).
+                result.append("*")
             }
         }
         return result
@@ -613,7 +622,13 @@ enum GraphCalculatorExpressionResolver {
     private static let reservedFunctionIdentifiers: Set<String> = [
         "pi", "theta",
         "sin", "cos", "tan", "asin", "acos", "atan",
-        "sqrt", "abs", "log", "ln", "min", "max"
+        "sec", "csc", "cot",
+        "sqrt", "cbrt", "root",
+        "abs", "sign",
+        "log", "ln",
+        "floor", "ceil", "ceiling", "round",
+        "min", "max",
+        "mod", "remainder", "gcd", "lcm"
     ]
 
     private struct RestrictedExpression {

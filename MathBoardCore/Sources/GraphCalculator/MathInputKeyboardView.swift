@@ -263,10 +263,11 @@ public struct MathInputKeyboardView: View {
                     .frame(width: min(width * 0.42, 38), height: 1.4)
                 Text("b")
             }
-            .font(.system(size: min(metrics.rowHeight * 0.32, 17), weight: .semibold))
+            .font(.custom("GillSans-SemiBold", size: min(metrics.rowHeight * 0.32, 17)))
             .foregroundStyle(.black.opacity(0.88))
             .frame(width: width, height: metrics.rowHeight)
         } else if let icon = key.icon {
+            // Keep system font for symbol glyphs so SF Symbols render correctly.
             Label(key.label, systemImage: icon)
                 .font(.system(size: keyFontSize(for: key.label, metrics: metrics), weight: .semibold))
                 .lineLimit(1)
@@ -276,11 +277,22 @@ public struct MathInputKeyboardView: View {
                 .frame(width: width, height: metrics.rowHeight)
         } else {
             Text(key.label)
-                .font(.system(size: keyFontSize(for: key.label, metrics: metrics), weight: .medium))
+                .font(gillSansFont(size: keyFontSize(for: key.label, metrics: metrics), style: key.style))
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
                 .foregroundStyle(key.style == .returnKey ? .white : .black.opacity(0.88))
                 .frame(width: width, height: metrics.rowHeight)
+        }
+    }
+
+    /// Returns Gill Sans in an appropriate weight for the key style.
+    /// Numbers and return keys use SemiBold for legibility; everything else uses regular.
+    private func gillSansFont(size: CGFloat, style: KeyStyle) -> Font {
+        switch style {
+        case .number, .returnKey:
+            return .custom("GillSans-SemiBold", size: size)
+        case .plain, .utility:
+            return .custom("GillSans", size: size)
         }
     }
 
@@ -298,11 +310,11 @@ public struct MathInputKeyboardView: View {
     private func keyFill(for style: KeyStyle) -> Color {
         switch style {
         case .plain:
-            return Color.white
+            return MathInputKeyboardTheme.keypad
         case .number:
-            return Color(red: 0.77, green: 0.77, blue: 0.76)
+            return MathInputKeyboardTheme.numberKey
         case .utility:
-            return Color(red: 0.84, green: 0.85, blue: 0.86)
+            return MathInputKeyboardTheme.utilityKey
         case .returnKey:
             return MathInputKeyboardTheme.blue
         }
@@ -347,13 +359,23 @@ public struct MathInputKeyboardView: View {
 
         func makeBody(configuration: Configuration) -> some View {
             configuration.label
-                .background(fill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(.black.opacity(emphasized ? 0.22 : 0.16), lineWidth: 1)
+                .background(fill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                // Neumorphic two-shadow lift: white highlight top-left, dark shadow bottom-right.
+                // Flatten both on press to simulate an inset press.
+                .shadow(
+                    color: .white.opacity(emphasized ? 0 : (configuration.isPressed ? 0 : 0.88)),
+                    radius: configuration.isPressed ? 0 : 4,
+                    x: configuration.isPressed ? 0 : -3,
+                    y: configuration.isPressed ? 0 : -3
                 )
-                .shadow(color: .black.opacity(configuration.isPressed ? 0.04 : 0.18), radius: configuration.isPressed ? 0 : 1.5, x: 0, y: configuration.isPressed ? 0 : 1)
-                .scaleEffect(configuration.isPressed ? 0.98 : 1)
+                .shadow(
+                    color: .black.opacity(emphasized ? 0.30 : (configuration.isPressed ? 0.07 : 0.22)),
+                    radius: emphasized ? 3 : (configuration.isPressed ? 2 : 5),
+                    x: configuration.isPressed ? 0 : 3,
+                    y: emphasized ? 2 : (configuration.isPressed ? 1 : 4)
+                )
+                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
         }
     }
 }
@@ -400,8 +422,11 @@ public struct GraphCalculatorKeypadView: View {
 }
 
 private enum MathInputKeyboardTheme {
-    static let keypad = Color(red: 0.90, green: 0.90, blue: 0.89)
-    static let blue = Color(red: 0.19, green: 0.47, blue: 0.86)
+    // Neumorphic surface — all key fills stay close to this so the shadow effect reads correctly.
+    static let keypad      = Color(red: 0.906, green: 0.906, blue: 0.898)
+    static let numberKey   = Color(red: 0.930, green: 0.930, blue: 0.924)   // slightly lighter
+    static let utilityKey  = Color(red: 0.878, green: 0.878, blue: 0.871)   // slightly darker
+    static let blue        = Color(red: 0.19, green: 0.47, blue: 0.86)
 }
 
 #if DEBUG

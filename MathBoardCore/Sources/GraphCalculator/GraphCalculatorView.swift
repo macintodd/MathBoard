@@ -296,15 +296,15 @@ public struct GraphCalculatorView: View {
             graphSettingSlider(
                 title: "Axis boldness",
                 value: $state.axisStrokeWidth,
-                range: 0.5...5,
+                range: 0.5...10,
                 display: String(format: "%.1f", state.axisStrokeWidth)
             )
 
             graphSettingSlider(
                 title: "Grid darkness",
                 value: $state.gridlineOpacity,
-                range: 0.08...0.8,
-                display: String(format: "%.2f", state.gridlineOpacity)
+                range: 0.05...1.0,
+                display: String(format: "%.0f%%", state.gridlineOpacity * 100)
             )
 
             Toggle(isOn: Binding(
@@ -444,9 +444,6 @@ public struct GraphCalculatorView: View {
                     .foregroundStyle(state.isAddMenuVisible ? GraphCalculatorTheme.blue : .black.opacity(0.62))
             }
             Spacer()
-            Button {} label: { Image(systemName: "arrow.uturn.backward") }
-            Button {} label: { Image(systemName: "arrow.uturn.forward").opacity(0.35) }
-            Spacer()
             if let containerSize {
                 sectionButton(.graph, from: .equations, containerSize: containerSize)
             }
@@ -519,19 +516,19 @@ public struct GraphCalculatorView: View {
                     graphSettingSlider(
                         title: "Axis stroke width",
                         value: $state.axisStrokeWidth,
-                        range: 0.5...5,
+                        range: 0.5...10,
                         display: String(format: "%.1f", state.axisStrokeWidth)
                     )
                     graphSettingSlider(
                         title: "Gridline thickness",
                         value: $state.gridlineThickness,
-                        range: 0.25...3,
+                        range: 0.25...8,
                         display: String(format: "%.2f", state.gridlineThickness)
                     )
                     graphSettingSlider(
                         title: "Gridline contrast",
                         value: $state.gridlineOpacity,
-                        range: 0.08...0.8,
+                        range: 0.05...1.0,
                         display: String(format: "%.0f%%", state.gridlineOpacity * 100)
                     )
 
@@ -1150,9 +1147,17 @@ public struct GraphCalculatorView: View {
                 }
             }
             .scrollIndicators(.visible)
+            // Track which row is at the top as the teacher scrolls the iPad list;
+            // publish to equationListScrollTarget so the external display follows.
+            .scrollPosition(id: Binding<Int?>(
+                get: { nil },
+                set: { newID in
+                    guard !isExternalDisplay, let newID else { return }
+                    state.equationListScrollTarget = newID
+                }
+            ))
             .onChange(of: state.selectedExpressionIndex) { _, newValue in
                 if !isExternalDisplay {
-                    // Publish the new scroll target so the external display follows.
                     state.equationListScrollTarget = newValue
                 }
                 withAnimation(.easeInOut(duration: 0.16)) {
@@ -1404,7 +1409,9 @@ public struct GraphCalculatorView: View {
     }
 
     private func applyInitialGraphWindowIfNeeded(for size: CGSize) {
-        guard !didApplyInitialWindow, size.width > 0 else { return }
+        // The external display is read-only: never reset the shared graph window from it,
+        // since the iPad view already set it and the user may have panned/zoomed.
+        guard !isExternalDisplay, !didApplyInitialWindow, size.width > 0 else { return }
         didApplyInitialWindow = true
         state.graphWindow = graphWindowFitting(size)
     }
@@ -5534,16 +5541,80 @@ public struct GraphCalculatorView: View {
             return
         }
 
-        guard let readout = nearestGraphReadout(
+        // Prefer analytical points (intercepts, intersections, extrema).
+        if let readout = nearestGraphReadout(
             at: viewPoint,
             size: size,
             including: [.xIntercept, .yIntercept, .intersection, .localMax, .localMin]
-        ) else {
-            state.selectedPoints = []
+        ) {
+            appendSelectedGraphReadout(readout)
             return
         }
 
-        appendSelectedGraphReadout(readout)
+        // Fall back: find the nearest integer lattice point (integer x AND integer y)
+        // that lies on a plotted curve and is within tap tolerance.
+        if let readout = nearestIntegerPointOnCurve(at: viewPoint, size: size) {
+            appendSelectedGraphReadout(readout)
+        } else {
+            state.selectedPoints = []
+        }
+    }
+
+    /// Scans every integer x visible in the current graph window, evaluates each plotted
+    /// function there, and returns the nearest result whose y is also an integer and whose
+    /// screen position is within interceptTapTolerance of `viewPoint`.
+    private func nearestIntegerPointOnCurve(at viewPoint: CGPoint, size: CGSize) -> GraphCalculatorPointReadout? {
+        let window = state.graphWindow
+        let variables = graphVariableValues
+
+        let curves: [(index: Int, compiled: CalculatorExpression)] = resolvedRows.compactMap { row in
+            guard let source = interceptSourceExpression(for: row.plot),
+                  let compiled = try? engine.compile(source) else { return nil }
+            return (row.index, compiled)
+        }
+        guard !curves.isEmpty else { return nil }
+
+        let xMin = Int(ceil(window.xMin))
+        let xMax = Int(floor(window.xMax))
+        guard xMin <= xMax else { return nil }
+
+        // Max 400 integer x values — avoids expensive scans at extreme zoom-out where
+        // the student wouldn't be tapping integer lattice points anyway.
+        guard xMax - xMin <= 400 else { return nil }
+
+        // y must be this close to an integer (handles floating-point rounding in the evaluator).
+        let integerYTolerance: Double = 0.05
+        var best: (readout: GraphCalculatorPointReadout, distance: CGFloat)?
+
+        for ix in xMin...xMax {
+            let ixD = Double(ix)
+            for curve in curves {
+                guard let yVal = evaluate(compiled: curve.compiled, at: ixD, variableValues: variables),
+                      yVal.isFinite else { continue }
+                let roundY = yVal.rounded()
+                guard abs(yVal - roundY) <= integerYTolerance else { continue }
+                // Skip points outside the visible y-range.
+                guard window.yMin <= roundY, roundY <= window.yMax else { continue }
+
+                let screenPt = CalculatorGraphGeometry.viewPoint(
+                    forGraph: CGPoint(x: ixD, y: roundY),
+                    window: window,
+                    size: size
+                )
+                guard screenPt.x.isFinite, screenPt.y.isFinite else { continue }
+                let distance = hypot(screenPt.x - viewPoint.x, screenPt.y - viewPoint.y)
+                guard distance <= interceptTapTolerance else { continue }
+
+                if best == nil || distance < best!.distance {
+                    best = (GraphCalculatorPointReadout(
+                        x: ixD, y: roundY,
+                        expressionIndex: curve.index,
+                        kind: .plottedPoint
+                    ), distance)
+                }
+            }
+        }
+        return best?.readout
     }
 
     private func appendSelectedGraphReadout(_ readout: GraphCalculatorPointReadout) {
@@ -6171,7 +6242,7 @@ public struct GraphCalculatorView: View {
             .onChanged { value in
                 let startWindow = graphMagnifyStartWindow ?? state.graphWindow
                 graphMagnifyStartWindow = startWindow
-                let slowedMagnification = pow(max(value.magnification, 0.001), 0.38)
+                let slowedMagnification = pow(max(value.magnification, 0.001), 0.65)
                 state.graphWindow = limitedGraphWindow(
                     CalculatorGraphGeometry.zoom(
                         window: startWindow,
@@ -7036,13 +7107,13 @@ private enum FunctionMenuCategory: CaseIterable {
         case .basic:
             return [
                 FunctionMenuItem(label: "sqrt", insertion: "sqrt("),
+                FunctionMenuItem(label: "∛", insertion: "cbrt("),
                 FunctionMenuItem(label: "abs", insertion: "abs("),
+                FunctionMenuItem(label: "sign", insertion: "sign("),
                 FunctionMenuItem(label: "log", insertion: "log("),
                 FunctionMenuItem(label: "ln", insertion: "ln("),
                 FunctionMenuItem(label: "π", insertion: "pi"),
-                FunctionMenuItem(label: "e", insertion: "e"),
-                FunctionMenuItem(label: "min", insertion: "min("),
-                FunctionMenuItem(label: "max", insertion: "max(")
+                FunctionMenuItem(label: "e", insertion: "e")
             ]
         case .trig:
             return [
@@ -7052,27 +7123,28 @@ private enum FunctionMenuCategory: CaseIterable {
                 FunctionMenuItem(label: "sin⁻¹", insertion: "asin("),
                 FunctionMenuItem(label: "cos⁻¹", insertion: "acos("),
                 FunctionMenuItem(label: "tan⁻¹", insertion: "atan("),
-                FunctionMenuItem(label: "sec", insertion: "sec("),
-                FunctionMenuItem(label: "csc", insertion: "csc(")
+                FunctionMenuItem(label: "cot", insertion: "cot("),
+                FunctionMenuItem(label: "sec", insertion: "sec(")
             ]
         case .stats:
             return [
-                FunctionMenuItem(label: "point", insertion: "(,)"),
                 FunctionMenuItem(label: "min", insertion: "min("),
                 FunctionMenuItem(label: "max", insertion: "max("),
-                FunctionMenuItem(label: "round", insertion: "round("),
                 FunctionMenuItem(label: "floor", insertion: "floor("),
                 FunctionMenuItem(label: "ceil", insertion: "ceil("),
-                FunctionMenuItem(label: "mod", insertion: "mod(")
+                FunctionMenuItem(label: "round", insertion: "round("),
+                FunctionMenuItem(label: "mod", insertion: "mod("),
+                FunctionMenuItem(label: "gcd", insertion: "gcd("),
+                FunctionMenuItem(label: "lcm", insertion: "lcm(")
             ]
         case .algebra:
             return [
                 FunctionMenuItem(label: "line", insertion: "y=mx+b"),
                 FunctionMenuItem(label: "quad", insertion: "y=ax^2+bx+c"),
-                FunctionMenuItem(label: "cubic", insertion: "y=ax^3+bx^2+cx+d"),
                 FunctionMenuItem(label: "vertex", insertion: "y=a(x-h)^2+k"),
-                FunctionMenuItem(label: "expo", insertion: "y=ab^x"),
-                FunctionMenuItem(label: "root", insertion: "root("),
+                FunctionMenuItem(label: "sinusoid", insertion: "y=a*sin(bx+c)+d"),
+                FunctionMenuItem(label: "expo", insertion: "y=a*b^x"),
+                FunctionMenuItem(label: "rational", insertion: "y=a/x"),
                 FunctionMenuItem(label: "logb", insertion: "log(,)"),
                 FunctionMenuItem(label: "piece", insertion: "{")
             ]

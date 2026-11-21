@@ -42,6 +42,7 @@ struct ClassroomRosterView: View {
     @State private var actionErrorMessage: String?
     @State private var classNameDraft = ""
     @State private var alternateIDPrefixDraft = ""
+    @State private var showExportIDsSheet = false
     @FocusState private var isClassNameFocused: Bool
     @FocusState private var isAlternateIDPrefixFocused: Bool
     @State private var keyboardHeight: CGFloat = 0
@@ -130,6 +131,10 @@ struct ClassroomRosterView: View {
             withAnimation(.easeOut(duration: 0.25)) { keyboardHeight = 0 }
         }
         #endif
+        .sheet(isPresented: $showExportIDsSheet) {
+            RosterIDExportSheet(currentClassroomID: selectedClassroomID)
+                .environment(rosterStore)
+        }
         .sheet(isPresented: $showNewClassSheet) {
             NameEntrySheet(
                 title: "New Class",
@@ -483,6 +488,14 @@ struct ClassroomRosterView: View {
                 prepareToGenerateAlternateIDs(for: classroom.id)
             } label: {
                 Label("Generate IDs", systemImage: "number")
+            }
+            .buttonStyle(.bordered)
+            .disabled(classroom.students.isEmpty)
+
+            Button {
+                showExportIDsSheet = true
+            } label: {
+                Label("Export IDs", systemImage: "square.and.arrow.up")
             }
             .buttonStyle(.bordered)
             .disabled(classroom.students.isEmpty)

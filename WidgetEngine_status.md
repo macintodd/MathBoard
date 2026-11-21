@@ -35,6 +35,18 @@ Detailed handoff and implementation notes live in `WidgetActivityArchitecture_st
 - **Shared utility state:** Timer, random-number, and coordinate-grid built-ins keep state in widget-ID registries so the teacher iPad and external display observe the same values. Countdown ticks are therefore visible on the secondary display once per second.
 - **Coordinate grid status:** The grid generator can configure viewing region, Minor Grid spacing, Major Grid spacing, label spacing, full gridlines versus ticks, axis numbering, axis labels, positive/negative axis arrows, line darkness, and Square mode for equal x/y unit sizing as a native on-canvas utility. Its Photo button renders the configured grid to PNG via `ImageRenderer` and asks the host canvas to insert it as a selectable image object.
 
+## Recent changes (2026-11-13) — Architecture improvements (arc/widget-overlay-improvements branch, merged to main)
+
+### `WidgetContainerView.swift` — External display drag-bar spacer
+- **Problem:** When a widget is displayed on the external (TV) screen, the 34pt drag-bar header is hidden (`isExternalDisplay` suppresses it). This caused widget content to sit 34pt higher on the external display than on the iPad, so laser-pointer positions and ink strokes drawn on the iPad appeared offset relative to widget buttons/content on the TV.
+- **Fix:** Added a `Color.clear.frame(height: headerHeight)` spacer in the `isExternalDisplay` path so the VStack layout reserves the same 34pt at the top of every widget regardless of display. `headerHeight` is `34` and is shared by both branches.
+- **Files changed:** `WidgetContainerView.swift`
+
+### `WidgetCanvasOverlayView.swift` — Index-based `sourceBinding` (O(n²) → O(1))
+- **Problem:** `sourceBinding(for:)` performed two O(n) `firstIndex` / `first` scans on every getter and setter call. During a 60fps pan/zoom with many widgets, this produced visible overhead.
+- **Fix:** Captures `index` once at binding creation. Getter/setter use direct O(1) index access with an identity guard (`widgets[index].id == id`). Stale-index fallback re-scans with `first(where:)` only when the guard fails (rare: list mutation race).
+- **Files changed:** `WidgetCanvasOverlayView.swift`
+
 ## Recent changes (2026-09-09) — HTML widget: fix Live Progress scoring + UX improvements
 
 ### Root cause fix: Live Progress score stuck at 0 + "Answer at least one item" on Submit
@@ -66,6 +78,16 @@ Detailed handoff and implementation notes live in `WidgetActivityArchitecture_st
 - **`WidgetObject.isTeacherOnly: Bool`** (default `false`) added to `WidgetContract.swift`. Stored/loaded via `decodeIfPresent` so all existing JSON widgets default to `false` (backwards-compatible).
 - **Class code widget** created in `LessonDetailView.insertClassCodeWidgetIfNeeded` now passes `isTeacherOnly: true`. The colored class-code rectangle no longer appears on student iPads.
 - **`SlidesView.studentMergedObjectSnapshot`** filters `teacherWidgets` with `.filter { !$0.isTeacherOnly }` before merging into the student-local sidecar. Both the initial durable-snapshot path and the live `applyTeacherObjectSnapshot` path call this function, so the filter covers all student-side merge points.
+
+## Recent changes (2026-09-12) — Trivial Pursuit gameplay fixes
+
+- **Removed 0.75 s teacher reveal delay**: `sendChoicesToStudentsBeforeHostReveal()` now shows choices on teacher and student screens simultaneously; `studentRevealHeadStartSeconds` constant removed; `choicesRevealedAt` is set to `Date()` (not the future) so both screens start the same 10-second countdown.
+- **`.selected` choice tile state** added to `TrivialPursuitChoiceTile.State`: tapping an answer on the student screen highlights it in blue with a hollow checkmark. The tile transitions to `.correct` (green) or `.incorrect` (red) only after `runtimeState.winnerDisplayName` is set — students no longer see the right/wrong answer immediately on tap.
+- **Teacher no longer auto-advances**: `resolveRoundIfNeeded()` now only auto-reveals the correct answer (sets `revealedChoiceIndex` to the correct index) when the timer reaches 0 or all students have answered. It does NOT call `awardRound()`. The teacher must tap a player button or "No one got it" to advance to the result screen, giving live-progress records time to arrive before the winner is determined.
+- **`isSendingChoices` state removed** (was unused after the reveal-delay was eliminated).
+- **"Answer submitted" label no longer reveals correct/incorrect**: the label now reads "Answer submitted — waiting for results" in a neutral secondary color regardless of whether the answer was right or wrong, so students see no green signal before the winner is announced.
+- **`answeredAt` timestamp added to live-progress metadata**: `WidgetTrivialPursuitRuntimeState.scoreMetadata` now publishes `trivialPursuitAnsweredAt` as a Unix epoch string so the actual tap time is stored in Firebase.
+- **Winner determined by fastest tap, not by server arrival order**: `suggestedWinner` now compares `metadata["trivialPursuitAnsweredAt"]` (the student's device-local tap time) instead of `updatedAt` (the Firebase server write timestamp). Falls back to `updatedAt` only if the metadata key is absent.
 
 ## Recent changes (2026-09-12) — Trivial Pursuit Party widget
 
