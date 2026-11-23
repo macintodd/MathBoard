@@ -130,6 +130,8 @@ public struct PresentingCanvasView: View {
     /// The tool that was active before the most recent tool change, so an
     /// Apple Pencil barrel double tap can toggle back to it.
     @State private var pencilPreviousTool: ToolID?
+    /// Tool saved when the app resigns active so it can be restored on return.
+    @State private var preBackgroundTool: ToolID?
     /// Forward hyperlinks for the current slide, loaded from the slidelinks sidecar.
     @State private var slideLinks: [CanvasSlideLink] = []
     /// Per-link drag state while a chip drag gesture is in progress (not yet committed).
@@ -434,10 +436,21 @@ public struct PresentingCanvasView: View {
         // When the app loses focus (slide-over, split-view focus change, or full background),
         // switch to the selection tool. This prevents PencilKit drawing-state corruption that
         // occurs when a stylus touch begins while the canvas is in the inactive foreground.
+        // Save the active tool so it can be restored when the app becomes active again.
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             let activeTool = broker.toolPaletteState.activeTool
-            guard activeTool != .selection && activeTool != .extract else { return }
+            guard activeTool != .selection else { return }
+            preBackgroundTool = activeTool
             activateSelectTool()
+        }
+        // Restore the tool that was active before the app lost focus. This runs
+        // synchronously in the notification handler so both the SwiftUI re-render
+        // and the canvas coordinator's async restoreDrawingInputAfterActivation Task
+        // see the restored tool when they execute.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            guard let tool = preBackgroundTool else { return }
+            preBackgroundTool = nil
+            activateTool(tool)
         }
         #endif
         .onPencilDoubleTap { _ in
@@ -2197,10 +2210,14 @@ public struct PresentingCanvasView: View {
     }
 
     private func activateSelectTool() {
+        activateTool(.selection)
+    }
+
+    private func activateTool(_ toolID: ToolID) {
         var state = broker.toolPaletteState
-        ToolPaletteReducer.reduce(&state, command: .selectTool(.selection))
+        ToolPaletteReducer.reduce(&state, command: .selectTool(toolID))
         broker.toolPaletteState = state
-        applyToolPaletteState(state, triggering: .selectTool(.selection))
+        applyToolPaletteState(state, triggering: .selectTool(toolID))
     }
 
     private func activateSelectToolAfterExtractAction() {

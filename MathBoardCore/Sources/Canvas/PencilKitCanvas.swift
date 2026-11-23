@@ -4455,6 +4455,15 @@ private struct PencilKitCanvasRepresentable: UIViewRepresentable {
                 canvas.drawingGestureRecognizer.isEnabled = false
                 canvas.drawingGestureRecognizer.isEnabled = true
             }
+            // Cycle the region-selection recognizer unconditionally. Unlike the drawing
+            // gesture, it is always enabled (control is via isRegionSelectionEnabled flag),
+            // so there is no isEnabled guard. No active lasso is in progress here — the
+            // app just became active — so the cycle is safe and resets any stuck state
+            // that would cause the extract lasso to silently fail until a slide switch.
+            if let regionSelectionRecognizer {
+                regionSelectionRecognizer.isEnabled = false
+                regionSelectionRecognizer.isEnabled = true
+            }
             MBDiagnosticLogger.emit("Canvas", "restoredAfterForegroundActivation")
             // Deferred safety-net: if the activation pencil tap lands on a selection handle
             // it can briefly trigger beginGroupTransform (opacity=0) after the willEnterForeground
@@ -5242,6 +5251,20 @@ private struct PencilKitCanvasRepresentable: UIViewRepresentable {
                     drawableSize: drawableSize,
                     zoomScale: initialZoom
                 )
+            }
+
+            // Setting contentSize or zoomScale on a PKCanvasView (a UIScrollView subclass)
+            // can put the drawing gesture recognizer into .failed/.cancelled. This races
+            // with restoreDrawingInputAfterActivation() during full-screen transitions:
+            // layout may run after the restore has already cycled the recognizer, leaving
+            // it broken with no subsequent fix. Defer a cycle to after layout settles.
+            if canvas.drawingGestureRecognizer.isEnabled {
+                Task { @MainActor [weak self] in
+                    guard let canvas = self?.canvas,
+                          canvas.drawingGestureRecognizer.isEnabled else { return }
+                    canvas.drawingGestureRecognizer.isEnabled = false
+                    canvas.drawingGestureRecognizer.isEnabled = true
+                }
             }
         }
 

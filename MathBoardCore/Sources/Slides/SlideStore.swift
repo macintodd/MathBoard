@@ -182,8 +182,25 @@ public final class SlideStore {
         let source = slides[index]
         let copy = SlideMetadata(background: source.background)
 
-        let sourceDrawingURL = Self.drawingURL(in: lessonURL, slideID: source.id)
-        let copyDrawingURL = Self.drawingURL(in: lessonURL, slideID: copy.id)
+        // Use the session-aware source URL so that in a live classroom session the
+        // teacher's session-layer ink and objects are copied rather than the master
+        // layer (which is empty for teacher-added slides).
+        let sourceDrawingURL = drawingURL(for: source)
+
+        // Write the copy into the same layer (session or master) where the canvas
+        // will look for it when the teacher navigates to the duplicate.
+        let copyDrawingURL: URL
+        if let sessionCode = classroomSessionCode {
+            let url = Self.sessionDrawingURL(in: lessonURL, sessionCode: sessionCode, slideID: copy.id)
+            try? fileManager.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            copyDrawingURL = url
+        } else {
+            copyDrawingURL = Self.drawingURL(in: lessonURL, slideID: copy.id)
+        }
+
         try? Self.copyCanvasState(from: sourceDrawingURL, to: copyDrawingURL, fileManager: fileManager)
 
         slides.insert(copy, at: index + 1)
