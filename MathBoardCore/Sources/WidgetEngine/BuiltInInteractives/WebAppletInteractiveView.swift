@@ -28,6 +28,75 @@ public final class WebAppletRuntimeState {
         stateJSON = json
         revision += 1
     }
+
+    /// Parses the MathBoard scoring fields from the last publishState call.
+    /// Returns nil if the widget hasn't reported any score, completion, or progress yet.
+    public func scoreRecord(widgetID: UUID, title: String) -> WidgetActivityScoreRecord? {
+        guard let data = stateJSON.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+
+        // Widget-computed score (primary — widget owns its own scoring logic)
+        let scoreValue: Double? = {
+            if let d = json["score"] as? Double { return d }
+            if let i = json["score"] as? Int    { return Double(i) }
+            return nil
+        }()
+        let maxScoreValue: Int? = (json["maxScore"] as? Int) ?? (json["maxScore"] as? Double).map(Int.init(_:))
+
+        // Completion and progress
+        let isComplete    = (json["isComplete"]    as? Bool) ?? false
+        let answeredItems = (json["answeredItems"] as? Int)  ?? 0
+        let totalItems    = (json["totalItems"]    as? Int)  ?? 0
+
+        // Gate: return nil only if there is nothing at all to report yet
+        guard scoreValue != nil || isComplete || answeredItems > 0 else { return nil }
+
+        // Named enrichment
+        let correctFirstTry   = (json["correctFirstTry"]   as? Int) ?? 0
+        let correctAfterRetry = (json["correctAfterRetry"] as? Int) ?? 0
+        // Prefer longestStreak; fall back to currentStreak for widgets that only report current
+        let longestStreak     = (json["longestStreak"] as? Int)
+                             ?? (json["currentStreak"] as? Int)
+                             ?? 0
+
+        // Build metadata: extraData wildcards first so named fields below take precedence
+        var metadata: [String: String] = [:]
+        if let extraData = json["extraData"] as? [String: Any] {
+            for (key, value) in extraData {
+                if let s = value as? String       { metadata[key] = s }
+                else if let d = value as? Double  { metadata[key] = String(format: "%.4g", d) }
+                else if let i = value as? Int     { metadata[key] = "\(i)" }
+                else if let b = value as? Bool    { metadata[key] = b ? "true" : "false" }
+            }
+        }
+        if let d = json["timePerProblem"] as? Double  { metadata["timePerProblem"] = String(format: "%.2f", d) }
+        else if let i = json["timePerProblem"] as? Int { metadata["timePerProblem"] = "\(i)" }
+        if let s = json["scoreDisplay"] as? String    { metadata["scoreDisplay"] = s }
+
+        let status: WidgetActivityScoreStatus = isComplete ? .complete
+            : (scoreValue != nil || answeredItems > 0) ? .inProgress
+            : .notStarted
+
+        // Resolved points: widget's own score if present; fallback sums correctFirst + correctRetry
+        let resolvedPoints   = scoreValue ?? Double(correctFirstTry + correctAfterRetry)
+        let resolvedMaxScore = maxScoreValue ?? (totalItems > 0 ? totalItems : 0)
+
+        return WidgetActivityScoreRecord(
+            id: widgetID.uuidString,
+            title: title.isEmpty ? "Web Widget" : title,
+            status: status,
+            score: Int(resolvedPoints.rounded()),
+            attempts: answeredItems,
+            points: resolvedPoints,
+            pointsPossible: resolvedMaxScore,
+            numberCorrectFirstTry: correctFirstTry,
+            numberCorrectAfterRetry: correctAfterRetry,
+            longestStreak: longestStreak,
+            metadata: metadata
+        )
+    }
 }
 
 @MainActor

@@ -126,6 +126,8 @@ public struct SlidesView: View {
 
     @State private var store: SlideStore
     @Binding private var classroomMode: MathBoardClassroomMode
+    @Binding private var navigatePreviousRequest: Int
+    @Binding private var navigateNextRequest: Int
     @Binding private var showsTeacherInkOverlay: Bool
     @Binding private var hidesStudentInk: Bool
     @Binding private var isFollowMeEnabled: Bool
@@ -186,7 +188,9 @@ public struct SlidesView: View {
         onStudentExtractedClip: (@MainActor (Data) -> Void)? = nil,
         isEditingLocked: Bool = false,
         showsTeacherInkOverlay: Binding<Bool> = .constant(true),
-        hidesStudentInk: Binding<Bool> = .constant(false)
+        hidesStudentInk: Binding<Bool> = .constant(false),
+        navigatePreviousRequest: Binding<Int> = .constant(0),
+        navigateNextRequest: Binding<Int> = .constant(0)
     ) {
         self.lessonURL = lessonURL
         self.classroomSessionCode = classroomSessionCode
@@ -207,6 +211,8 @@ public struct SlidesView: View {
         self.isEditingLocked = isEditingLocked
         _showsTeacherInkOverlay = showsTeacherInkOverlay
         _hidesStudentInk = hidesStudentInk
+        _navigatePreviousRequest = navigatePreviousRequest
+        _navigateNextRequest = navigateNextRequest
         let initialStore = SlideStore(
             lessonURL: lessonURL,
             classroomSessionCode: classroomMode.wrappedValue == .teacher ? classroomSessionCode : nil
@@ -426,6 +432,8 @@ public struct SlidesView: View {
                 onExport: exportPDF
             )
         }
+        .onChange(of: navigatePreviousRequest) { _, _ in goToPrevious() }
+        .onChange(of: navigateNextRequest) { _, _ in goToNext() }
     }
 
     @ViewBuilder

@@ -182,4 +182,72 @@ public enum CalculatorGraphGeometry {
         }
         return samples
     }
+
+    /// Sample `eval` across the window's y-range, treating y as the independent variable.
+    /// Returns samples where `.x` is the y parameter and `.y` is the evaluated x = g(y).
+    /// Used for drawing x = g(y) inverse-function curves (sideways parabolas, etc.).
+    public static func sampleAlongY(
+        window: GraphWindow,
+        count: Int,
+        eval: (Double) -> Double?
+    ) -> [Sample] {
+        guard count >= 2, window.height > 0 else { return [] }
+        var samples: [Sample] = []
+        samples.reserveCapacity(count)
+        let step = window.height / Double(count - 1)
+        for index in 0..<count {
+            let y = window.yMin + Double(index) * step
+            let raw = eval(y)
+            if let raw, raw.isFinite {
+                samples.append(Sample(x: y, y: raw))
+            } else {
+                samples.append(Sample(x: y, y: nil))
+            }
+        }
+        return samples
+    }
+
+    /// Inserts refined boundary points at nil↔valid transitions so functions like √(x)
+    /// touch their domain boundary exactly rather than leaving a half-sample-step gap.
+    /// At a nil→valid crossing, bisects to find the first valid x in the gap.
+    /// At a valid→nil crossing, bisects to find the last valid x in the gap.
+    public static func refineDomainBoundaries(
+        in samples: [Sample],
+        eval: (Double) -> Double?
+    ) -> [Sample] {
+        guard samples.count >= 2 else { return samples }
+        var result = [Sample]()
+        result.reserveCapacity(samples.count + 16)
+        for i in 0..<samples.count {
+            let sample = samples[i]
+            if i > 0 {
+                let prev = samples[i - 1]
+                let prevValid = prev.y != nil
+                let curValid  = sample.y != nil
+                if !prevValid && curValid {
+                    // nil → valid: find the first valid x by bisecting the gap.
+                    var lo = prev.x, hi = sample.x
+                    for _ in 0..<14 {
+                        let mid = (lo + hi) / 2
+                        if let y = eval(mid), y.isFinite { hi = mid } else { lo = mid }
+                    }
+                    if let y = eval(hi), y.isFinite {
+                        result.append(Sample(x: hi, y: y))
+                    }
+                } else if prevValid && !curValid {
+                    // valid → nil: find the last valid x by bisecting the gap.
+                    var lo = prev.x, hi = sample.x
+                    for _ in 0..<14 {
+                        let mid = (lo + hi) / 2
+                        if let y = eval(mid), y.isFinite { lo = mid } else { hi = mid }
+                    }
+                    if let y = eval(lo), y.isFinite {
+                        result.append(Sample(x: lo, y: y))
+                    }
+                }
+            }
+            result.append(sample)
+        }
+        return result
+    }
 }

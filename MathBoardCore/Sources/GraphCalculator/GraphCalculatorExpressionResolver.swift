@@ -21,7 +21,7 @@ struct GraphCalculatorResolvedRow: Identifiable, Equatable {
 
     var plotExpression: String? {
         switch plot {
-        case .curve(let expression, _), .yRelation(let expression, _, _), .xRelation(let expression, _, _), .implicitRelation(let expression, _):
+        case .curve(let expression, _), .yRelation(let expression, _, _), .xRelation(let expression, _, _), .curveX(let expression, _), .implicitRelation(let expression, _):
             return expression
         case .point(let x, let y):
             return "(\(x),\(y))"
@@ -35,6 +35,7 @@ enum GraphCalculatorPlot: Equatable {
     case curve(String, GraphCalculatorPlotRestrictions)
     case yRelation(String, GraphCalculatorYRelation, GraphCalculatorPlotRestrictions)
     case xRelation(String, GraphCalculatorXRelation, GraphCalculatorPlotRestrictions)
+    case curveX(String, GraphCalculatorPlotRestrictions)
     case implicitRelation(String, GraphCalculatorPlotRestrictions)
     case point(Double, Double)
 }
@@ -234,6 +235,7 @@ enum GraphCalculatorExpressionResolver {
         let expressionSource = restrictedSource.body
 
         let rawPlot: GraphCalculatorPlot
+        var isFunctionDefinition = false
         if usesReservedYFunctionNotation(expressionSource) {
             return GraphCalculatorResolvedRow(index: index, source: source, plot: nil, displayValue: nil, errorMessage: "Use y=, not y( )")
         } else if let error = definitionContext.errors[index] {
@@ -253,6 +255,7 @@ enum GraphCalculatorExpressionResolver {
         } else if let point = OrderedPairExpression(source: expressionSource) {
             rawPlot = .point(point.x, point.y)
         } else if let definition = FunctionDefinition(source: expressionSource) {
+            isFunctionDefinition = true
             let expandedBody = expandFunctionCalls(in: definition.body, definitions: definitionContext.definitions)
             rawPlot = .curve(substitute(variable: definition.variable, in: expandedBody, with: "x"), restrictedSource.restrictions)
         } else if let relation = RelationExpression(source: expressionSource) {
@@ -281,7 +284,7 @@ enum GraphCalculatorExpressionResolver {
 
         do {
             let compiled = try engine.compile(expanded)
-            let hasX = containsStandaloneX(expanded) || plot.isXRelation
+            let hasX = containsStandaloneX(expanded) || plot.isXRelation || plot.isCurveX
             let displayValue: String?
             if hasX {
                 displayValue = nil
@@ -290,7 +293,7 @@ enum GraphCalculatorExpressionResolver {
             } else {
                 displayValue = nil
             }
-            if case .curve = plot, !hasX {
+            if case .curve = plot, !hasX, !isFunctionDefinition {
                 return GraphCalculatorResolvedRow(index: index, source: source, plot: nil, displayValue: displayValue, errorMessage: nil)
             }
             return GraphCalculatorResolvedRow(index: index, source: source, plot: plot, displayValue: displayValue, errorMessage: nil)
@@ -384,6 +387,8 @@ enum GraphCalculatorExpressionResolver {
             return .yRelation(expandFunctionCalls(in: expression, definitions: definitions), relation, restrictions)
         case .xRelation(let expression, let relation, let restrictions):
             return .xRelation(expandFunctionCalls(in: expression, definitions: definitions), relation, restrictions)
+        case .curveX(let expression, let restrictions):
+            return .curveX(expandFunctionCalls(in: expression, definitions: definitions), restrictions)
         case .implicitRelation(let expression, let restrictions):
             return .implicitRelation(expandFunctionCalls(in: expression, definitions: definitions), restrictions)
         case .point:
@@ -401,6 +406,7 @@ enum GraphCalculatorExpressionResolver {
         case .curve(let expression, let restrictions): return .curve(insertImplicitMultiplication(in: expression), restrictions)
         case .yRelation(let expression, let relation, let restrictions): return .yRelation(insertImplicitMultiplication(in: expression), relation, restrictions)
         case .xRelation(let expression, let relation, let restrictions): return .xRelation(insertImplicitMultiplication(in: expression), relation, restrictions)
+        case .curveX(let expression, let restrictions): return .curveX(insertImplicitMultiplication(in: expression), restrictions)
         case .implicitRelation(let expression, let restrictions): return .implicitRelation(insertImplicitMultiplication(in: expression), restrictions)
         case .point: return plot
         }
@@ -449,6 +455,8 @@ enum GraphCalculatorExpressionResolver {
             return .yRelation(normalizeImplicitVariableProducts(in: expression), relation, restrictions)
         case .xRelation(let expression, let relation, let restrictions):
             return .xRelation(normalizeImplicitVariableProducts(in: expression), relation, restrictions)
+        case .curveX(let expression, let restrictions):
+            return .curveX(normalizeImplicitVariableProducts(in: expression), restrictions)
         case .implicitRelation(let expression, let restrictions):
             return .implicitRelation(normalizeImplicitVariableProducts(in: expression), restrictions)
         case .point:
@@ -747,15 +755,27 @@ enum GraphCalculatorExpressionResolver {
             } else if right == "y" {
                 plot = .yRelation(left, match.relation.inverted, .unrestricted)
             } else if left == "x" {
-                plot = .xRelation(right, GraphCalculatorXRelation(match.relation), .unrestricted)
+                if match.relation == .equal && Self.containsY(right) {
+                    plot = .curveX(right, .unrestricted)
+                } else {
+                    plot = .xRelation(right, GraphCalculatorXRelation(match.relation), .unrestricted)
+                }
             } else if right == "x" {
-                plot = .xRelation(left, GraphCalculatorXRelation(match.relation.inverted), .unrestricted)
+                if match.relation == .equal && Self.containsY(left) {
+                    plot = .curveX(left, .unrestricted)
+                } else {
+                    plot = .xRelation(left, GraphCalculatorXRelation(match.relation.inverted), .unrestricted)
+                }
             } else if match.relation == .equal,
                       Self.isXYOnlyRelation(left: left, right: right) {
                 plot = .implicitRelation("(\(left))-(\(right))", .unrestricted)
             } else {
                 return nil
             }
+        }
+
+        private static func containsY(_ expression: String) -> Bool {
+            GraphCalculatorExpressionResolver.identifiers(in: expression).contains("y")
         }
 
         private static func isXYOnlyRelation(left: String, right: String) -> Bool {
@@ -881,6 +901,7 @@ enum GraphCalculatorExpressionResolver {
         case .curve(let expr, let restrictions): return .curve(parenthesizeFractionDenominators(in: expr), restrictions)
         case .yRelation(let expr, let rel, let restrictions): return .yRelation(parenthesizeFractionDenominators(in: expr), rel, restrictions)
         case .xRelation(let expr, let rel, let restrictions): return .xRelation(parenthesizeFractionDenominators(in: expr), rel, restrictions)
+        case .curveX(let expr, let restrictions): return .curveX(parenthesizeFractionDenominators(in: expr), restrictions)
         case .implicitRelation(let expr, let restrictions): return .implicitRelation(parenthesizeFractionDenominators(in: expr), restrictions)
         case .point: return plot
         }
@@ -907,8 +928,24 @@ enum GraphCalculatorExpressionResolver {
                 denomEnd += 1
             }
             guard denomEnd > denomStart else { offset += 1; continue }
-            // Check if denominator is already fully wrapped in a matching () pair.
-            let alreadyWrapped = characters[denomStart] == "(" && characters[denomEnd - 1] == ")"
+            // Check if denominator is already fully wrapped in a *single* matching () pair.
+            // Checking only start/end chars is insufficient: "(a)(b)" starts with ( and ends with )
+            // but those parens don't match — the opening ( closes at index 2, not at the end.
+            let alreadyWrapped: Bool
+            if characters[denomStart] == "(" {
+                var checkDepth = 0
+                var matchingClose = denomStart
+                for i in denomStart..<denomEnd {
+                    if characters[i] == "(" { checkDepth += 1 }
+                    else if characters[i] == ")" {
+                        checkDepth -= 1
+                        if checkDepth == 0 { matchingClose = i; break }
+                    }
+                }
+                alreadyWrapped = (matchingClose == denomEnd - 1)
+            } else {
+                alreadyWrapped = false
+            }
             if !alreadyWrapped {
                 characters.insert(")", at: denomEnd)
                 characters.insert("(", at: denomStart)
@@ -928,7 +965,7 @@ enum GraphCalculatorExpressionResolver {
 private extension GraphCalculatorPlot {
     var expression: String {
         switch self {
-        case .curve(let expression, _), .yRelation(let expression, _, _), .xRelation(let expression, _, _), .implicitRelation(let expression, _):
+        case .curve(let expression, _), .yRelation(let expression, _, _), .xRelation(let expression, _, _), .curveX(let expression, _), .implicitRelation(let expression, _):
             return expression
         case .point(let x, let y):
             return "(\(x),\(y))"
@@ -937,6 +974,11 @@ private extension GraphCalculatorPlot {
 
     var isXRelation: Bool {
         if case .xRelation = self { return true }
+        return false
+    }
+
+    var isCurveX: Bool {
+        if case .curveX = self { return true }
         return false
     }
 
@@ -949,6 +991,8 @@ private extension GraphCalculatorPlot {
             return .yRelation(expression, relation, restrictions)
         case .xRelation(let expression, let relation, _):
             return .xRelation(expression, relation, restrictions)
+        case .curveX(let expression, _):
+            return .curveX(expression, restrictions)
         case .implicitRelation(let expression, _):
             return .implicitRelation(expression, restrictions)
         case .point:

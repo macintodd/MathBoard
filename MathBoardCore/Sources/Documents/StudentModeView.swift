@@ -1655,6 +1655,9 @@ private struct StudentAssignedLessonView: View {
     @State private var activeWidgetIDs: Set<UUID> = []
     @State private var lastKnownNonEmptyActiveWidgetIDs: Set<UUID> = []
     @State private var activeWidgets: [WidgetObject] = []
+    @State private var activeRemoteWebAppletWidget: WidgetObject? = nil
+    @State private var webAppletNavigatePrevious: Int = 0
+    @State private var webAppletNavigateNext: Int = 0
     @State private var scoreRecordsByWidgetID: [UUID: WidgetActivityScoreRecord]
     @State private var localSubmittedWidgetIDs: Set<UUID>
     @State private var everSubmittedWidgetIDs: Set<UUID> = []
@@ -1692,32 +1695,23 @@ private struct StudentAssignedLessonView: View {
 
     var body: some View {
         assignedLessonContent
-            .navigationTitle(studentDisplayName)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
             .navigationBarBackButtonHidden(true)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    studentNameTitle
-                }
-                #if os(iOS)
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        isPersonalLibraryPresented = true
-                    } label: {
-                        Image(systemName: "scissors.badge.ellipsis")
-                    }
-                    .accessibilityLabel("My Clips")
-                }
-                #endif
-            }
+            .toolbar(.hidden, for: .navigationBar)
+            #if os(iOS)
+            .statusBarHidden(true)
+            #endif
             #if os(iOS)
             .sheet(isPresented: $isPersonalLibraryPresented) {
                 StudentPersonalLibraryView()
                     .presentationDetents([.medium, .large])
             }
             #endif
+            .overlay {
+                if let widget = activeRemoteWebAppletWidget, let url = widget.remoteWebAppletURL {
+                    webAppletFullscreenView(widget: widget, url: url)
+                        .ignoresSafeArea()
+                }
+            }
             .overlay(alignment: .topLeading) {
                 studentLessonChrome
             }
@@ -1778,7 +1772,9 @@ private struct StudentAssignedLessonView: View {
                 onLiveTeacherSlideManifestRefreshRequested: refreshDurableTeacherSlideManifest,
                 onStudentExtractedClip: saveToPersonalLibrary,
                 showsTeacherInkOverlay: $showsTeacherNotes,
-                hidesStudentInk: Binding(get: { !showsStudentInk }, set: { showsStudentInk = !$0 })
+                hidesStudentInk: Binding(get: { !showsStudentInk }, set: { showsStudentInk = !$0 }),
+                navigatePreviousRequest: $webAppletNavigatePrevious,
+                navigateNextRequest: $webAppletNavigateNext
             )
             .environment(\.widgetClassroomGameContext, studentWidgetClassroomGameContext)
             .environment(\.widgetSubmit, WidgetSubmitEnvironment(
@@ -1868,9 +1864,60 @@ private struct StudentAssignedLessonView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Writing visibility controls")
+
+            #if os(iOS)
+            Button {
+                isPersonalLibraryPresented = true
+            } label: {
+                Image(systemName: "scissors.badge.ellipsis")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 40, height: 40)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("My Clips")
+            #endif
         }
         .padding(.top, 8)
         .padding(.leading, 12)
+    }
+
+    @ViewBuilder
+    private func webAppletFullscreenView(widget: WidgetObject, url: URL) -> some View {
+        ZStack(alignment: .bottom) {
+            Color(red: 0.96, green: 0.97, blue: 0.98)
+                .ignoresSafeArea()
+            RemoteWebAppletInteractiveView(
+                url: url,
+                runtimeState: WebAppletStateRegistry.state(for: widget.id),
+                isScrollEnabled: true
+            )
+            HStack(spacing: 0) {
+                Button {
+                    webAppletNavigatePrevious += 1
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 22, weight: .semibold))
+                        .frame(width: 56, height: 56)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Previous slide")
+                Spacer()
+                Button {
+                    webAppletNavigateNext += 1
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 22, weight: .semibold))
+                        .frame(width: 56, height: 56)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Next slide")
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 24)
+        }
     }
 
     private func refreshDurableTeacherSlideManifest(_ snapshot: TeacherSlideManifestSnapshot) async -> TeacherSlideManifestSnapshot? {
@@ -2111,6 +2158,7 @@ private struct StudentAssignedLessonView: View {
     private func handleActiveWidgetsChanged(_ widgets: [WidgetObject]) {
         guard widgets != activeWidgets else { return }
         activeWidgets = widgets
+        activeRemoteWebAppletWidget = widgets.first(where: { $0.remoteWebAppletURL != nil })
         publishLiveProgress(forActiveWidgetIDs: activeWidgetIDs, activeWidgets: widgets)
     }
 
@@ -2221,11 +2269,14 @@ private struct StudentAssignedLessonView: View {
     private func mergeScoreRecords(from widgets: [WidgetObject]) -> [UUID: WidgetActivityScoreRecord] {
         var updatedScoreRecords = scoreRecordsByWidgetID
         for widget in widgets {
-            // Widget was previously submitted but its on-disk runtime state is now nil —
+            // Built-in widget was previously submitted but its on-disk runtime state is now nil —
             // the student reset it via the gear menu. Clear the submission lock so the
             // loop can re-publish the fresh 0/N state. The explicit Reset button goes
             // through onResetAfterSubmit instead, but this handles edge cases.
-            if widget.activityRuntimeState == nil, localSubmittedWidgetIDs.contains(widget.id) {
+            // Web applets never have activityRuntimeState (their state is in WebAppletStateRegistry),
+            // so exclude them from this check to prevent the submit from being undone on every loop tick.
+            if widget.activityRuntimeState == nil, widget.remoteWebAppletURL == nil,
+               localSubmittedWidgetIDs.contains(widget.id) {
                 everSubmittedWidgetIDs.insert(widget.id)
                 localSubmittedWidgetIDs.remove(widget.id)
                 updatedScoreRecords.removeValue(forKey: widget.id)
@@ -2238,6 +2289,12 @@ private struct StudentAssignedLessonView: View {
                 continue
             }
             scoreRecord.id = widget.id.uuidString
+            // Web applets have no native submit button — auto-submit when the widget
+            // itself reports isComplete: true so the teacher's dot turns green.
+            if scoreRecord.status == .complete, widget.remoteWebAppletURL != nil {
+                localSubmittedWidgetIDs.insert(widget.id)
+                everSubmittedWidgetIDs.insert(widget.id)
+            }
             if localSubmittedWidgetIDs.contains(widget.id) {
                 scoreRecord.status = .complete
             }

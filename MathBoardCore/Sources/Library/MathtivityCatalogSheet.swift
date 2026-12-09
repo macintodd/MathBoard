@@ -508,6 +508,10 @@ struct MathtivityCatalogSheet: View {
             return "wrench.and.screwdriver"
         case .classPlay:
             return "gamecontroller"
+        case .lessonWidget:
+            return "book.closed"
+        case .skillDrill:
+            return "bolt"
         }
 
         switch item.catalogKind {
@@ -515,6 +519,8 @@ struct MathtivityCatalogSheet: View {
             return "square.on.square"
         case .builtInInteractive:
             return "hand.point.up.left"
+        case .remoteWebApplet:
+            return "globe"
         case .premadeMathtivity:
             break
         }
@@ -551,6 +557,10 @@ struct MathtivityCatalogSheet: View {
             return Color(red: 0.42, green: 0.48, blue: 0.56)
         case .classPlay:
             return Color(red: 0.58, green: 0.40, blue: 0.76)
+        case .lessonWidget:
+            return Color(red: 0.18, green: 0.56, blue: 0.56)
+        case .skillDrill:
+            return Color(red: 0.85, green: 0.55, blue: 0.10)
         }
     }
 
@@ -629,6 +639,10 @@ private enum CatalogWorkflowSelection: Hashable, CaseIterable {
                 return "wrench.and.screwdriver"
             case .classPlay:
                 return "gamecontroller"
+            case .lessonWidget:
+                return "book.closed"
+            case .skillDrill:
+                return "bolt"
             }
         }
     }

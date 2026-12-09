@@ -1509,6 +1509,26 @@ public struct PresentingCanvasView: View {
             return
         }
 
+        if downloadedItem.item.catalogKind == .remoteWebApplet {
+            let w = downloadedItem.item.preferredWidth ?? 820
+            let h = downloadedItem.item.preferredHeight ?? 560
+            placeLibraryItemAtViewportCenter(
+                LibraryCanvasDragPayload(
+                    title: downloadedItem.item.title,
+                    kind: .widget,
+                    displaySize: CGSize(width: w, height: h),
+                    widgetCodeString: downloadedItem.jsonSource
+                ),
+                pinsWidgetToCanvas: false
+            )
+            recordLibraryRecent(
+                title: downloadedItem.item.title,
+                kind: .widget,
+                widgetCodeString: downloadedItem.jsonSource
+            )
+            return
+        }
+
         Task { @MainActor in
             await Task.yield()
             pendingCatalogWidgetPreview = PendingCatalogWidgetPreview(downloadedItem: downloadedItem)

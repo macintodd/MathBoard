@@ -16,15 +16,18 @@ public struct RemoteWebAppletInteractiveView: View {
     private let url: URL
     private let runtimeState: WebAppletRuntimeState
     private let isExternalDisplay: Bool
+    private let isScrollEnabled: Bool
 
     public init(
         url: URL,
         runtimeState: WebAppletRuntimeState,
-        isExternalDisplay: Bool = false
+        isExternalDisplay: Bool = false,
+        isScrollEnabled: Bool = false
     ) {
         self.url = url
         self.runtimeState = runtimeState
         self.isExternalDisplay = isExternalDisplay
+        self.isScrollEnabled = isScrollEnabled
     }
 
     public var body: some View {
@@ -33,6 +36,7 @@ public struct RemoteWebAppletInteractiveView: View {
             stateJSON: runtimeState.stateJSON,
             stateRevision: runtimeState.revision,
             isExternalDisplay: isExternalDisplay,
+            isScrollEnabled: isScrollEnabled,
             onTeacherStateChanged: { json in
                 runtimeState.publishTeacherState(json)
             }
@@ -46,6 +50,7 @@ private struct RemoteWebAppletWebView {
     let stateJSON: String
     let stateRevision: Int
     let isExternalDisplay: Bool
+    let isScrollEnabled: Bool
     let onTeacherStateChanged: @MainActor (String) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -70,9 +75,9 @@ private struct RemoteWebAppletWebView {
         webView.navigationDelegate = coordinator
         webView.allowsBackForwardNavigationGestures = false
 #if os(iOS)
-        webView.scrollView.bounces = false
-        webView.scrollView.isScrollEnabled = false
-        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.bounces = isScrollEnabled
+        webView.scrollView.isScrollEnabled = isScrollEnabled
+        webView.scrollView.contentInsetAdjustmentBehavior = isScrollEnabled ? .automatic : .never
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear

@@ -514,9 +514,13 @@ enum GraphCalculatorRenderer {
         handDrawn: Bool = false,
         restrictions: GraphCalculatorPlotRestrictions = .unrestricted
     ) {
-        let samples = CalculatorGraphGeometry.sample(window: window, count: max(Int(size.width), 2)) { x in
+        let evalFn: (Double) -> Double? = { x in
             try? engine.evaluate(compiled: compiled, angleMode: .radians, variables: graphVariables(x: x, values: variableValues))
         }
+        let samples = CalculatorGraphGeometry.refineDomainBoundaries(
+            in: CalculatorGraphGeometry.sample(window: window, count: max(Int(size.width), 2), eval: evalFn),
+            eval: evalFn
+        )
 
         // Split the sampled curve into continuous runs (breaking at undefined values and asymptotes).
         var runs: [[CGPoint]] = []
@@ -534,6 +538,65 @@ enum GraphCalculatorRenderer {
             }
             current.append(CalculatorGraphGeometry.viewPoint(forGraph: CGPoint(x: sample.x, y: y), window: window, size: size))
             previousY = y
+        }
+        if !current.isEmpty { runs.append(current) }
+
+        if handDrawn && !dashed {
+            for run in runs {
+                strokeInkRun(in: context, points: run, baseWidth: lineWidth, color: color)
+            }
+            return
+        }
+
+        var path = Path()
+        for run in runs {
+            guard let first = run.first else { continue }
+            path.move(to: first)
+            for point in run.dropFirst() { path.addLine(to: point) }
+        }
+        context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round, dash: dashed ? [7, 5] : []))
+    }
+
+    /// Draws an x = g(y) curve by sampling y values across the window height.
+    /// Mirrors drawCurve but transposes the independent/dependent axes.
+    private static func drawCurveX(
+        in context: GraphicsContext,
+        size: CGSize,
+        window: GraphWindow,
+        compiled: CalculatorExpression,
+        engine: CalculatorEngine,
+        variableValues: [String: Double] = [:],
+        color: Color,
+        lineWidth: CGFloat,
+        dashed: Bool = false,
+        handDrawn: Bool = false,
+        restrictions: GraphCalculatorPlotRestrictions = .unrestricted
+    ) {
+        let evalFn: (Double) -> Double? = { y in
+            try? engine.evaluate(compiled: compiled, angleMode: .radians, variables: graphVariablesY(y: y, values: variableValues))
+        }
+        // sample.x = y parameter, sample.y = evaluated x = g(y)
+        let samples = CalculatorGraphGeometry.refineDomainBoundaries(
+            in: CalculatorGraphGeometry.sampleAlongY(window: window, count: max(Int(size.height), 2), eval: evalFn),
+            eval: evalFn
+        )
+
+        var runs: [[CGPoint]] = []
+        var current: [CGPoint] = []
+        var previousX: Double?
+
+        for sample in samples {
+            let yParam = sample.x
+            guard let xValue = sample.y, restrictions.allows(x: xValue, y: yParam) else {
+                if !current.isEmpty { runs.append(current); current = [] }
+                previousX = nil
+                continue
+            }
+            if let previousX, abs(xValue - previousX) > window.width * 3 && previousX.sign != xValue.sign {
+                if !current.isEmpty { runs.append(current); current = [] }
+            }
+            current.append(CalculatorGraphGeometry.viewPoint(forGraph: CGPoint(x: xValue, y: yParam), window: window, size: size))
+            previousX = xValue
         }
         if !current.isEmpty { runs.append(current) }
 
@@ -617,6 +680,9 @@ enum GraphCalculatorRenderer {
                 return
             }
             drawXRelation(in: context, size: size, window: window, x: x, relation: relation, color: color, lineWidth: lineWidth)
+        case .curveX(let source, let restrictions):
+            guard let compiled = try? engine.compile(source) else { return }
+            drawCurveX(in: context, size: size, window: window, compiled: compiled, engine: engine, variableValues: variableValues, color: color, lineWidth: lineWidth, handDrawn: handDrawn, restrictions: restrictions)
         case .implicitRelation(let source, let restrictions):
             guard let compiled = try? engine.compile(source) else { return }
             drawImplicitRelation(in: context, size: size, window: window, compiled: compiled, engine: engine, variableValues: variableValues, color: color, lineWidth: lineWidth, handDrawn: handDrawn, restrictions: restrictions)
@@ -883,6 +949,12 @@ enum GraphCalculatorRenderer {
     private static func graphVariables(x: Double, values: [String: Double]) -> [String: Double] {
         var variables = values
         variables["x"] = x
+        return variables
+    }
+
+    private static func graphVariablesY(y: Double, values: [String: Double]) -> [String: Double] {
+        var variables = values
+        variables["y"] = y
         return variables
     }
 

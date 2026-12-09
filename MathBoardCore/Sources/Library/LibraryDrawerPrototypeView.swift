@@ -972,6 +972,7 @@ public struct LibraryDrawerPrototypeView: View {
         do {
             let downloadedItem = try await FirebaseMathtivityCatalogService().downloadMathtivity(item)
             if item.catalogKind != .builtInInteractive,
+               item.catalogKind != .remoteWebApplet,
                let expectedActivityKind = item.activityType.widgetActivityKind {
                 let report = JSONMathtivityTestContract.evaluate(
                     source: downloadedItem.jsonSource,

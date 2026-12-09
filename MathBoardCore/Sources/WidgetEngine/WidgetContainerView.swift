@@ -343,7 +343,13 @@ public struct WidgetContainerView: View {
 
     @ViewBuilder
     private var renderedContent: some View {
-        if let builtInInteractiveKind = widget.builtInInteractiveKind {
+        if let url = widget.remoteWebAppletURL {
+            RemoteWebAppletInteractiveView(
+                url: url,
+                runtimeState: WebAppletStateRegistry.state(for: widget.id),
+                isExternalDisplay: isExternalDisplay
+            )
+        } else if let builtInInteractiveKind = widget.builtInInteractiveKind {
             builtInInteractiveView(for: builtInInteractiveKind)
         } else if let document = widget.activityDocument {
             WidgetActivityRenderer(

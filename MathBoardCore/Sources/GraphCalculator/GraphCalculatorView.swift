@@ -10,8 +10,10 @@ import Calculator
 @_spi(Textual) import SwiftUIMath
 #if os(iOS)
 import UIKit
+import CoreText
 #elseif os(macOS)
 import AppKit
+import CoreText
 #endif
 
 public struct GraphCalculatorSnapshot: Sendable, Equatable {
@@ -1518,7 +1520,7 @@ public struct GraphCalculatorView: View {
         let baseRowHeight: CGFloat = if isInlinePointTable {
             38 + CGFloat(inlineTableRowCount) * 44
         } else {
-            promptNames.isEmpty ? (hasStackedMath ? 82 : (hasResultAnnotation ? 82 : 58)) : 90
+            promptNames.isEmpty ? (hasStackedMath ? 90 : (hasResultAnnotation ? 90 : 68)) : 100
         }
         let rowHeight: CGFloat = regressionRow == nil ? baseRowHeight : max(baseRowHeight, 72)
         let tableKind = tableKind(for: resolved?.plot)
@@ -1653,7 +1655,7 @@ public struct GraphCalculatorView: View {
             return .function
         case .point:
             return .points
-        case .yRelation, .xRelation, .implicitRelation, .none:
+        case .yRelation, .xRelation, .curveX, .implicitRelation, .none:
             return nil
         }
     }
@@ -1979,7 +1981,8 @@ public struct GraphCalculatorView: View {
 
             let fraction = editableFractionToken(aroundSlashAt: scanIndex, in: characters)
             if textStart < fraction.sourceRange.lowerBound {
-                tokens.append(.text(String(characters[textStart..<fraction.sourceRange.lowerBound])))
+                let range = textStart..<fraction.sourceRange.lowerBound
+                tokens.append(.text(String(characters[range]), range))
             }
             tokens.append(.fraction(fraction))
             scanIndex = max(fraction.sourceRange.upperBound, scanIndex + 1)
@@ -1987,7 +1990,8 @@ public struct GraphCalculatorView: View {
         }
 
         if textStart < characters.count {
-            tokens.append(.text(String(characters[textStart..<characters.count])))
+            let range = textStart..<characters.count
+            tokens.append(.text(String(characters[range]), range))
         }
 
         return tokens.isEmpty ? nil : tokens
@@ -2271,7 +2275,15 @@ public struct GraphCalculatorView: View {
             if case .fraction = token { return true }
             return false
         }) {
-            editableTokenSequence(tokens, isSelected: isSelected, color: .black)
+            HStack(alignment: .center, spacing: 0) {
+                editableTokenSequence(tokens, isSelected: isSelected, color: .black)
+                if isSelected && isCursorVisuallyAfterEditableFraction(tokens) {
+                    Rectangle()
+                        .fill(GraphCalculatorTheme.blue)
+                        .frame(width: 2, height: 24)
+                        .opacity(cursorBlink ? 1 : 0)
+                }
+            }
         } else if let formalFraction {
             formalFractionView(formalFraction)
         } else if isSelected {
@@ -2291,6 +2303,14 @@ public struct GraphCalculatorView: View {
             .foregroundStyle(.black)
             .lineLimit(1)
             .minimumScaleFactor(0.65)
+            #if os(iOS)
+            .simultaneousGesture(
+                SpatialTapGesture(coordinateSpace: .local)
+                    .onEnded { event in
+                        state.cursorOffset = cursorOffsetForTap(event.location.x, inExpression: text)
+                    }
+            )
+            #endif
         } else {
             GraphCalculatorMathDisplay(source: text, fallback: displayText, fontSize: 20)
                 .foregroundStyle(.black)
@@ -2339,13 +2359,49 @@ public struct GraphCalculatorView: View {
         HStack(alignment: .center, spacing: 4) {
             ForEach(Array(tokens.enumerated()), id: \.offset) { _, token in
                 switch token {
-                case .text(let value):
-                    GraphCalculatorMathDisplay(
-                        source: value,
-                        fallback: GraphCalculatorExpressionDisplay.string(for: value),
-                        fontSize: 20
-                    )
-                    .foregroundStyle(color)
+                case .text(let value, let range):
+                    if isSelected && state.cursorOffset >= range.lowerBound && state.cursorOffset <= range.upperBound {
+                        let localOffset = min(state.cursorOffset - range.lowerBound, value.count)
+                        let splitIdx = value.index(value.startIndex, offsetBy: localOffset)
+                        let before = GraphCalculatorExpressionDisplay.string(for: String(value[..<splitIdx]))
+                        let after = GraphCalculatorExpressionDisplay.string(for: String(value[splitIdx...]))
+                        HStack(spacing: 1) {
+                            if !before.isEmpty { Text(before) }
+                            Rectangle()
+                                .fill(GraphCalculatorTheme.blue)
+                                .frame(width: 2, height: 24)
+                                .opacity(cursorBlink ? 1 : 0)
+                            if !after.isEmpty { Text(after) }
+                        }
+                        .font(.system(size: 20, weight: .regular, design: .serif))
+                        .foregroundStyle(color)
+                        #if os(iOS)
+                        .simultaneousGesture(
+                            SpatialTapGesture(coordinateSpace: .local)
+                                .onEnded { event in
+                                    let offsetWithinToken = cursorOffsetForTap(event.location.x, inExpression: value)
+                                    state.cursorOffset = range.lowerBound + offsetWithinToken
+                                }
+                        )
+                        #endif
+                    } else {
+                        GraphCalculatorMathDisplay(
+                            source: value,
+                            fallback: GraphCalculatorExpressionDisplay.string(for: value),
+                            fontSize: 20
+                        )
+                        .foregroundStyle(color)
+                        #if os(iOS)
+                        .simultaneousGesture(
+                            SpatialTapGesture(coordinateSpace: .local)
+                                .onEnded { event in
+                                    guard isSelected else { return }
+                                    let offsetWithinToken = cursorOffsetForTap(event.location.x, inExpression: value)
+                                    state.cursorOffset = range.lowerBound + offsetWithinToken
+                                }
+                        )
+                        #endif
+                    }
                 case .fraction(let fraction):
                     editableFractionView(fraction, isSelected: isSelected, color: color)
                 }
@@ -2431,11 +2487,43 @@ public struct GraphCalculatorView: View {
         .minimumScaleFactor(0.65)
         .frame(minWidth: 18, minHeight: placeholderHeight)
         .contentShape(Rectangle())
+        #if os(iOS)
+        .simultaneousGesture(
+            SpatialTapGesture(coordinateSpace: .local)
+                .onEnded { event in
+                    fractionCursorExitedAt = nil
+                    let offsetWithinPart = cursorOffsetForTap(event.location.x, inExpression: sourceText)
+                    state.cursorOffset = min(range.lowerBound + offsetWithinPart, range.upperBound)
+                }
+        )
+        #else
         .onTapGesture {
             fractionCursorExitedAt = nil
             state.cursorOffset = range.upperBound
         }
+        #endif
     }
+
+    #if os(iOS)
+    // Converts a tap x-position (in the cursor HStack's local coordinate space) to an
+    // expression source offset. Uses CoreText to find the character in the display string
+    // at tapX, then maps that back to the expression using displayToExpressionOffsets.
+    private func cursorOffsetForTap(_ tapX: CGFloat, inExpression expression: String) -> Int {
+        let display = GraphCalculatorExpressionDisplay.string(for: expression)
+        guard !display.isEmpty else { return 0 }
+
+        let descriptor = UIFontDescriptor.preferredFontDescriptor(withTextStyle: .body)
+            .withDesign(.serif) ?? UIFontDescriptor.preferredFontDescriptor(withTextStyle: .body)
+        let uiFont = UIFont(descriptor: descriptor, size: 20)
+        let attrStr = NSAttributedString(string: display, attributes: [.font: uiFont])
+        let line = CTLineCreateWithAttributedString(attrStr)
+        let charIdx = CTLineGetStringIndexForPosition(line, CGPoint(x: tapX, y: 0))
+        let clampedIdx = max(0, min(charIdx, display.count))
+
+        let offsets = GraphCalculatorExpressionDisplay.displayToExpressionOffsets(for: expression)
+        return offsets[min(clampedIdx, offsets.count - 1)]
+    }
+    #endif
 
     private func isCursorVisuallyAfterEditableFraction(_ tokens: [EditableExpressionToken]?) -> Bool {
         guard let tokens, fractionCursorExitedAt == state.cursorOffset else { return false }
@@ -2805,7 +2893,7 @@ public struct GraphCalculatorView: View {
                 key("x", metrics: metrics) { insert("x") }
                 key("y", metrics: metrics) { insert("y") }
                 key("a²", metrics: metrics) { insert("^2") }
-                key("aᵇ", metrics: metrics) { insert("^") }
+                key("aᵇ", metrics: metrics) { insert("^()"); state.moveCursorLeft() }
                 Spacer(minLength: metrics.groupSpacing)
                 key("7", style: .number, metrics: metrics) { insert("7") }
                 key("8", style: .number, metrics: metrics) { insert("8") }
@@ -2814,7 +2902,7 @@ public struct GraphCalculatorView: View {
                 key("funcs", wide: true, metrics: metrics) { state.isFunctionMenuVisible.toggle() }
             }
             HStack(spacing: metrics.spacing) {
-                key("(", metrics: metrics) { insert("(") }
+                key("(", metrics: metrics) { insert("()"); state.moveCursorLeft() }
                 key(")", metrics: metrics) { insert(")") }
                 key("<", metrics: metrics) { insert("<") }
                 key(">", metrics: metrics) { insert(">") }
@@ -2827,7 +2915,7 @@ public struct GraphCalculatorView: View {
                 key("→", metrics: metrics) { moveExpressionCursorRight() }
             }
             HStack(spacing: metrics.spacing) {
-                key("|a|", metrics: metrics) { insert("abs(") }
+                key("|a|", metrics: metrics) { insert("abs()"); state.moveCursorLeft() }
                 key(",", metrics: metrics) { insert(",") }
                 key("≤", metrics: metrics) { insert("<=") }
                 key("≥", metrics: metrics) { insert(">=") }
@@ -2841,7 +2929,7 @@ public struct GraphCalculatorView: View {
             HStack(spacing: metrics.spacing) {
                 key("ABC", metrics: metrics) { state.isAlphabetKeypadVisible = true }
                 functionKey(metrics: metrics)
-                key("√", metrics: metrics) { insert("sqrt(") }
+                key("√", metrics: metrics) { insert("sqrt()"); state.moveCursorLeft() }
                 key("π", metrics: metrics) { insert("pi") }
                 Spacer(minLength: metrics.groupSpacing)
                 key("0", style: .number, metrics: metrics) { insert("0") }
@@ -5058,10 +5146,14 @@ public struct GraphCalculatorView: View {
     private func insertDivision() {
         let expression = state.selectedExpression
         if expression.isEmpty {
-            state.insert("/")
+            // Empty row: insert /() and place cursor at 0 so user can type the numerator first.
+            state.insert("/()")
             state.cursorOffset = 0
         } else {
-            state.insert("/")
+            // Open the denominator paren automatically so the full denominator is always
+            // parenthesised, matching the visual fraction display and fixing evaluation precedence.
+            state.insert("/()")
+            state.moveCursorLeft()
         }
     }
 
@@ -7361,6 +7453,75 @@ private enum GraphCalculatorExpressionDisplay {
         return display
     }
 
+    // Returns an array of size display.count + 1.
+    // map[displayOffset] = the expression offset that should receive the cursor
+    // when the user taps at that display character boundary.
+    static func displayToExpressionOffsets(for expression: String) -> [Int] {
+        let chars = Array(expression)
+        var exprIdx = 0
+        var map = [Int]()
+        map.reserveCapacity(chars.count + 4)
+
+        while exprIdx <= chars.count {
+            map.append(exprIdx)
+            guard exprIdx < chars.count else { break }
+            let remaining = String(chars[exprIdx...])
+
+            if remaining.hasPrefix("sqrt(") {
+                // 5 expr chars → 2 display chars: √ and (
+                map.append(exprIdx + 4)   // display char 1 (the `(`) maps to expr `(`
+                exprIdx += 5
+            } else if remaining.hasPrefix("theta") {
+                exprIdx += 5              // 5 → 1 (θ)
+            } else if remaining.hasPrefix("pi") {
+                exprIdx += 2              // 2 → 1 (π)
+            } else if remaining.hasPrefix("<=") || remaining.hasPrefix(">=") {
+                exprIdx += 2              // 2 → 1 (≤ or ≥)
+            } else if chars[exprIdx] == "^", exprIdx + 1 < chars.count {
+                if chars[exprIdx + 1] == "(" {
+                    // Parenthesized exponent: ^(inner) → ⁽inner⁾
+                    // `^` is absorbed into ⁽; `(` → ⁽, inner 1:1, `)` → ⁾
+                    var depth = 0
+                    var scanIdx = exprIdx + 1
+                    while scanIdx < chars.count {
+                        if chars[scanIdx] == "(" { depth += 1 }
+                        else if chars[scanIdx] == ")" { depth -= 1; if depth == 0 { break } }
+                        scanIdx += 1
+                    }
+                    let innerLen = max(0, scanIdx - exprIdx - 2)
+                    for i in 0..<innerLen {
+                        map.append(exprIdx + 2 + i)   // ², ⁺, … → inner expr chars
+                    }
+                    map.append(scanIdx)               // ⁾ → before `)`
+                    exprIdx = scanIdx + 1
+                } else {
+                    // Unparenthesized exponent: ^digit_chars...
+                    var scanIdx = exprIdx + 1
+                    var pos = 0
+                    while scanIdx < chars.count &&
+                          (chars[scanIdx].isNumber || (pos == 0 && (chars[scanIdx] == "-" || chars[scanIdx] == "+"))) {
+                        pos += 1; scanIdx += 1
+                    }
+                    let exponentLen = scanIdx - (exprIdx + 1)
+                    if exponentLen == 0 {
+                        exprIdx += 1  // bare `^` with no valid exponent → 1:1
+                    } else {
+                        // `^` absorbed + first exponent char → 1 display char
+                        // subsequent exponent chars → 1 display char each
+                        for i in 1..<exponentLen {
+                            map.append(exprIdx + i + 1)
+                        }
+                        exprIdx += exponentLen + 1
+                    }
+                }
+            } else {
+                exprIdx += 1  // 1:1 (includes * → · and / → ⁄)
+            }
+        }
+
+        return map
+    }
+
     static func variableName(for source: String) -> String {
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
@@ -7563,7 +7724,7 @@ private enum NumericExpressionToken: Equatable {
 }
 
 private enum EditableExpressionToken: Equatable {
-    case text(String)
+    case text(String, Range<Int>)   // display value, range in expression source
     case fraction(EditableFractionToken)
 }
 

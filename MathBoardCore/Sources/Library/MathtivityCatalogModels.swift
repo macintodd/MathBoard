@@ -60,34 +60,44 @@ public enum MathtivityCatalogWorkflow: String, Codable, CaseIterable, Sendable {
     case assessment
     case tools
     case classPlay
+    case lessonWidget
+    case skillDrill
 
     public var displayName: String {
         switch self {
         case .bellRingerExitTicket:
-            return "Bell Ringers & Exit Tickets"
+            return "Bell Ringers & Exit Slips"
         case .conceptualInteractive:
-            return "Conceptual Interactives"
+            return "Concept Widgets"
         case .assessment:
-            return "Assessments"
+            return "Practice"
         case .tools:
             return "Tools"
         case .classPlay:
             return "Class Play"
+        case .lessonWidget:
+            return "Lesson Widgets"
+        case .skillDrill:
+            return "Skill Drills"
         }
     }
 
     public var sectionSubtitle: String {
         switch self {
         case .bellRingerExitTicket:
-            return "Single-question warmups and closure checks"
+            return "Quick warmup checks at the start and closure slips at the end of class"
         case .conceptualInteractive:
-            return "Zero-score canvas tools for exploration and demonstration"
+            return "Guided explorations and demonstrations for concept learning"
         case .assessment:
-            return "Scored CFUs and quizzes for reports and live progress"
+            return "Skill practice with answer feedback, correction prompts, and score tracking"
         case .tools:
             return "Canvas utilities for generating lesson materials"
         case .classPlay:
             return "Whole-class review games and shared activities"
+        case .lessonWidget:
+            return "Full lesson flows that guide students through new concepts step by step"
+        case .skillDrill:
+            return "Timed fluency practice for building speed and automaticity"
         }
     }
 }
@@ -96,6 +106,7 @@ public enum MathtivityCatalogKind: String, Codable, CaseIterable, Sendable {
     case widgetTemplate
     case builtInInteractive
     case premadeMathtivity
+    case remoteWebApplet
 
     public var displayName: String {
         switch self {
@@ -105,6 +116,8 @@ public enum MathtivityCatalogKind: String, Codable, CaseIterable, Sendable {
             return "Built-In Interactive"
         case .premadeMathtivity:
             return "Premade Mathtivity"
+        case .remoteWebApplet:
+            return "Web Widget"
         }
     }
 }
@@ -182,6 +195,8 @@ public struct MathtivityCatalogItem: Identifiable, Codable, Sendable, Equatable 
     public var thumbnailStoragePath: String?
     public var bundledResourceName: String?
     public var builtInKind: BuiltInInteractiveKind?
+    public var preferredWidth: CGFloat?
+    public var preferredHeight: CGFloat?
     public var isPublished: Bool
     public var version: Int
     public var updatedAt: Date?
@@ -208,6 +223,8 @@ public struct MathtivityCatalogItem: Identifiable, Codable, Sendable, Equatable 
         thumbnailStoragePath: String? = nil,
         bundledResourceName: String? = nil,
         builtInKind: BuiltInInteractiveKind? = nil,
+        preferredWidth: CGFloat? = nil,
+        preferredHeight: CGFloat? = nil,
         isPublished: Bool = true,
         version: Int = 1,
         updatedAt: Date? = nil
@@ -233,6 +250,8 @@ public struct MathtivityCatalogItem: Identifiable, Codable, Sendable, Equatable 
         self.thumbnailStoragePath = thumbnailStoragePath
         self.bundledResourceName = bundledResourceName
         self.builtInKind = builtInKind
+        self.preferredWidth = preferredWidth
+        self.preferredHeight = preferredHeight
         self.isPublished = isPublished
         self.version = version
         self.updatedAt = updatedAt
@@ -250,8 +269,11 @@ public struct MathtivityCatalogItem: Identifiable, Codable, Sendable, Equatable 
         let activityType = Self.activityTypeValue(data["activityType"]) ?? .multipleChoice
         let jsonStoragePath = Self.stringValue(data["jsonStoragePath"])
             ?? builtInKind.map { "\(MathtivityCatalogLocalRegistry.builtInPrefix)\($0.rawValue)" }
+            ?? Self.stringValue(data["webAppletURL"]).map { "webapplet://\($0)" }
             ?? ""
         guard !jsonStoragePath.isEmpty else { return nil }
+        let preferredWidth = Self.cgFloatValue(data["preferredWidth"])
+        let preferredHeight = Self.cgFloatValue(data["preferredHeight"])
 
         self.init(
             id: id,
@@ -275,6 +297,8 @@ public struct MathtivityCatalogItem: Identifiable, Codable, Sendable, Equatable 
             thumbnailStoragePath: Self.stringValue(data["thumbnailStoragePath"]),
             bundledResourceName: nil,
             builtInKind: builtInKind,
+            preferredWidth: preferredWidth,
+            preferredHeight: preferredHeight,
             isPublished: Self.boolValue(data["isPublished"]) ?? false,
             version: Self.intValue(data["version"]) ?? 1,
             updatedAt: data["updatedAt"] as? Date
@@ -366,6 +390,13 @@ public struct MathtivityCatalogItem: Identifiable, Codable, Sendable, Equatable 
     private static func stringArrayValue(_ value: Any?) -> [String] {
         (value as? [String])?.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty } ?? []
+    }
+
+    private static func cgFloatValue(_ value: Any?) -> CGFloat? {
+        if let v = value as? Double { return CGFloat(v) }
+        if let v = value as? Int { return CGFloat(v) }
+        if let v = value as? NSNumber { return CGFloat(v.doubleValue) }
+        return nil
     }
 
     private static func boolValue(_ value: Any?) -> Bool? {
@@ -533,6 +564,11 @@ public enum MathtivityCatalogLocalRegistry {
         if let builtInID = item.jsonStoragePath.removingPrefix(builtInPrefix),
            let kind = BuiltInInteractiveKind(rawValue: builtInID) {
             return kind.widgetCodeString
+        }
+
+        if let urlString = item.jsonStoragePath.removingPrefix("webapplet://"),
+           let url = URL(string: urlString) {
+            return WidgetObject.remoteWebAppletCodeString(url: url)
         }
 
         return nil

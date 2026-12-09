@@ -343,8 +343,23 @@ extension WidgetObject {
         BuiltInInteractiveKind.kind(for: codeString)
     }
 
+    public var remoteWebAppletURL: URL? {
+        WidgetObject.remoteWebAppletURL(for: codeString)
+    }
+
+    public static func remoteWebAppletCodeString(url: URL) -> String {
+        "__mathboard_remote_webapplet__:\(url.absoluteString)"
+    }
+
+    public static func remoteWebAppletURL(for codeString: String) -> URL? {
+        let prefix = "__mathboard_remote_webapplet__:"
+        guard codeString.hasPrefix(prefix) else { return nil }
+        return URL(string: String(codeString.dropFirst(prefix.count)))
+    }
+
     var activityDocument: ActivityWidgetDocument? {
         guard builtInInteractiveKind == nil else { return nil }
+        guard remoteWebAppletURL == nil else { return nil }
         return WidgetActivityJSONCodec.decode(codeString).document
     }
 
@@ -391,6 +406,10 @@ extension WidgetObject {
             }
         }
 
+        if remoteWebAppletURL != nil {
+            return WebAppletStateRegistry.state(for: id).scoreRecord(widgetID: id, title: name)
+        }
+
         return activityScoreRecord
     }
 
@@ -414,6 +433,9 @@ extension WidgetObject {
             case .quadraticWebApplet, .domainRangeWebApplet, .analizingGraphs1WebApplet, .projectileMotionGraphAnalysisWebApplet, .constantRateWebApplet, .completingTheSquareWebApplet, .andOrAttributeFilterWebApplet, .andOrInequalityNumberLineWebApplet, .compoundInequalityGraphingDemoWebApplet, .absoluteValueAsDemonstrationWebApplet, .introPointSlopeWebApplet, .writeLinearEquationWebApplet, .parallelPerpendicularWebApplet:
                 WebAppletStateRegistry.removeState(for: widget.id)
             case .none:
+                if widget.remoteWebAppletURL != nil {
+                    WebAppletStateRegistry.removeState(for: widget.id)
+                }
                 continue
             }
         }
