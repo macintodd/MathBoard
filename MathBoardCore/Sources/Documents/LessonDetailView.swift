@@ -30,6 +30,11 @@ struct LessonDetailView: View {
     @State private var selectedLiveProgressWidgetID: UUID?
     @State private var activeLiveProgressWidgetIDs: Set<UUID> = []
     @State private var liveProgressRows: [StudentWidgetLiveProgress] = []
+    @State private var activeBrowserWidgetHashes: Set<String> = []
+    @State private var perSlugActiveHashes: [String: Set<String>] = [:]
+    @State private var submittedBrowserWidgetScores: [String: BrowserWidgetScoreInfo] = [:]
+    @State private var perSlugSubmittedScores: [String: [String: BrowserWidgetScoreInfo]] = [:]
+    @State private var browserSessionService: BrowserWidgetAssignmentService? = nil
     @State private var localLiveProgressPointValue = 1
     @State private var isRefreshingLiveProgress = false
     @State private var liveProgressErrorMessage: String?
@@ -83,6 +88,7 @@ struct LessonDetailView: View {
                 PersistedInkToolSettings(from: DisplayBroker.shared.toolPaletteState).save()
                 DisplayBroker.shared.widgetClassroomGameContext = nil
                 MBDiagnosticLogger.emit("Lesson", "closed")
+                stopBrowserSessionListeners()
             }
             .overlay(alignment: .trailing) {
                 liveProgressOverlay
@@ -124,6 +130,16 @@ struct LessonDetailView: View {
             .onChange(of: selectedLiveProgressAssignmentID) { _, _ in
                 selectedLiveProgressWidgetID = nil
                 liveProgressRows = []
+                if isLiveProgressDrawerOpen {
+                    startBrowserSessionListeners()
+                }
+            }
+            .onChange(of: isLiveProgressDrawerOpen) { _, isOpen in
+                if isOpen {
+                    startBrowserSessionListeners()
+                } else {
+                    stopBrowserSessionListeners()
+                }
             }
             .alert("Live Progress", isPresented: liveProgressErrorAlertBinding) {
                 Button("OK", role: .cancel) {}
@@ -473,6 +489,8 @@ struct LessonDetailView: View {
             assignment: assignment,
             selectedWidget: selectedLiveProgressWidget,
             progressRows: liveProgressRows,
+            activeBrowserWidgetHashes: activeBrowserWidgetHashes,
+            submittedBrowserWidgetScores: submittedBrowserWidgetScores,
             localScoresByStudentID: localScoresByStudentID(for: assignment),
             localPointValue: $localLiveProgressPointValue,
             isLocalScoringEnabled: isSelectedWidgetTeacherScored,
@@ -596,6 +614,45 @@ struct LessonDetailView: View {
         if !liveProgressRows.isEmpty {
             liveProgressRows = []
         }
+    }
+
+    private var selectedAssignmentBrowserWidgetSlugs: [String] {
+        guard let assignment = selectedLiveProgressAssignment else { return [] }
+        return assignment.widgetSummaries.compactMap { summary -> String? in
+            guard let url = summary.remoteWebAppletURL else { return nil }
+            let slug = url.lastPathComponent
+            return slug.isEmpty ? nil : slug
+        }
+    }
+
+    private func startBrowserSessionListeners() {
+        stopBrowserSessionListeners()
+        let slugs = selectedAssignmentBrowserWidgetSlugs
+        guard !slugs.isEmpty else { return }
+        if browserSessionService == nil {
+            browserSessionService = BrowserWidgetAssignmentService()
+        }
+        for slug in slugs {
+            browserSessionService?.startSessionListener(forCode: slug) { [slug] hashes in
+                perSlugActiveHashes[slug] = hashes
+                activeBrowserWidgetHashes = perSlugActiveHashes.values
+                    .reduce(into: Set()) { $0.formUnion($1) }
+            }
+            browserSessionService?.startSubmissionHashListener(forCode: slug) { [slug] scores in
+                perSlugSubmittedScores[slug] = scores
+                submittedBrowserWidgetScores = perSlugSubmittedScores.values
+                    .reduce(into: [:]) { $0.merge($1) { _, new in new } }
+            }
+        }
+    }
+
+    private func stopBrowserSessionListeners() {
+        browserSessionService?.stopAllSessionListeners()
+        browserSessionService?.stopAllSubmissionHashListeners()
+        perSlugActiveHashes = [:]
+        activeBrowserWidgetHashes = []
+        perSlugSubmittedScores = [:]
+        submittedBrowserWidgetScores = [:]
     }
 
     private func handleTeacherActiveWidgetsChanged(_ widgets: [WidgetObject]) {
@@ -1027,6 +1084,8 @@ private struct LiveProgressDrawerView: View {
     let assignment: ClassroomAssignment
     let selectedWidget: AssignedWidgetSummary?
     let progressRows: [StudentWidgetLiveProgress]
+    var activeBrowserWidgetHashes: Set<String> = []
+    var submittedBrowserWidgetScores: [String: BrowserWidgetScoreInfo] = [:]
     let localScoresByStudentID: [UUID: Int]
     @Binding var localPointValue: Int
     let isLocalScoringEnabled: Bool
@@ -1093,6 +1152,11 @@ private struct LiveProgressDrawerView: View {
                 Text(classroom?.name ?? "Class assignment")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let widgetTitle = selectedWidget?.title {
+                    Text(widgetTitle)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                }
             }
 
             Spacer()
@@ -1137,6 +1201,20 @@ private struct LiveProgressDrawerView: View {
         }
     }
 
+    private func isBrowserWidgetActive(alternateID: String) -> Bool {
+        guard !activeBrowserWidgetHashes.isEmpty else { return false }
+        let raw = alternateID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !raw.isEmpty else { return false }
+        return activeBrowserWidgetHashes.contains(BrowserWidgetAssignmentService.identifierHash(for: raw))
+    }
+
+    private func browserWidgetSubmittedScore(for alternateID: String) -> BrowserWidgetScoreInfo? {
+        guard !submittedBrowserWidgetScores.isEmpty else { return nil }
+        let raw = alternateID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !raw.isEmpty else { return nil }
+        return submittedBrowserWidgetScores[BrowserWidgetAssignmentService.identifierHash(for: raw)]
+    }
+
     private var progressList: some View {
         ScrollView {
             LazyVStack(spacing: 8) {
@@ -1149,6 +1227,8 @@ private struct LiveProgressDrawerView: View {
                             progress: studentProgress,
                             lessonPresence: lessonPresence(for: student),
                             now: now,
+                            isBrowserWidgetActive: isBrowserWidgetActive(alternateID: student.alternateStudentID),
+                            browserWidgetSubmittedScore: browserWidgetSubmittedScore(for: student.alternateStudentID),
                             localScore: isLocalScoringEnabled ? localScoresByStudentID[student.id, default: 0] : nil,
                             onAddLocalPoints: isLocalScoringEnabled ? { onAddLocalPoints(student) } : nil,
                             onSubtractLocalPoints: isLocalScoringEnabled ? { onSubtractLocalPoints(student) } : nil,
@@ -1167,6 +1247,8 @@ private struct LiveProgressDrawerView: View {
                             progress: progress,
                             lessonPresence: presence,
                             now: now,
+                            isBrowserWidgetActive: isBrowserWidgetActive(alternateID: progress.studentIdentifier),
+                            browserWidgetSubmittedScore: browserWidgetSubmittedScore(for: progress.studentIdentifier),
                             onCelebrate: { onCelebrateStudent(celebrationName(for: progress)) }
                         )
                     }
@@ -1240,6 +1322,8 @@ private struct LiveProgressStudentRow: View {
     let progress: StudentWidgetLiveProgress?
     var lessonPresence: StudentWidgetLiveProgress? = nil
     var now: Date = Date()
+    var isBrowserWidgetActive: Bool = false
+    var browserWidgetSubmittedScore: BrowserWidgetScoreInfo? = nil
     var localScore: Int? = nil
     var onAddLocalPoints: (() -> Void)? = nil
     var onSubtractLocalPoints: (() -> Void)? = nil
@@ -1332,6 +1416,9 @@ private struct LiveProgressStudentRow: View {
     }
 
     private var scoreText: String {
+        if let submitted = browserWidgetSubmittedScore {
+            return "\(submitted.score)/\(submitted.possible)"
+        }
         guard let progress,
               progress.widgetID != StudentWidgetLiveProgress.lessonPresenceWidgetID else { return "--" }
         return "\(progress.correctCount)/\(progress.attemptedCount)"
@@ -1346,14 +1433,16 @@ private struct LiveProgressStudentRow: View {
 
     private var statusText: String {
         if let localScore, localScore > 0 { return "Local score" }
-        // Show "Submitted" even after reset so the teacher can see the student's prior submission.
         if progress?.hasEverBeenSubmitted == true { return "Submitted" }
+        if browserWidgetSubmittedScore != nil { return "Submitted" }
+        if isBrowserWidgetActive { return "On web widget" }
         return currentIndicatorState.displayName
     }
 
     // "Submitted" is green whether the student is in-lesson (green dot) or gone (gray dot).
     private var statusTextColor: Color {
         if progress?.hasEverBeenSubmitted == true { return .green }
+        if browserWidgetSubmittedScore != nil { return .green }
         switch currentIndicatorState {
         case .submitted, .submittedOffline: return .green
         default: return .secondary
@@ -1368,6 +1457,10 @@ private struct LiveProgressStudentRow: View {
     private var dotColor: Color {
         // Only green when teacher has awarded actual points; 0-score keeps Firebase presence color.
         if let localScore, localScore > 0 { return .green }
+        // Green when student has submitted via browser widget.
+        if browserWidgetSubmittedScore != nil { return .green }
+        // Orange when student is active on the browser widget and hasn't submitted yet.
+        if isBrowserWidgetActive && currentIndicatorState != .submitted { return .orange }
         switch currentIndicatorState {
         case .notStarted, .offline:
             return .red

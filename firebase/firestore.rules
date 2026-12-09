@@ -138,6 +138,131 @@ service cloud.firestore {
       allow delete: if signedIn() && resource.data.ownerID == request.auth.uid;
     }
 
+    // ── Mathtivity Catalog ───────────────────────────────────────────────
+    // Any signed-in user (including anonymous) can read published items.
+    // Only non-anonymous users (the admin) can create/update/delete items.
+    match /mathtivityCatalog/{itemID} {
+      allow get, list: if signedIn();
+      allow create, update, delete: if signedIn()
+        && request.auth.token.firebase.sign_in_provider != "anonymous";
+    }
+
+    // ── Browser Widget Assignments ───────────────────────────────────────────
+    // Teacher publishes an assignment. The hash list lives in private/roster
+    // (teacher-only) so anonymous browsers cannot read or brute-force it.
+    // Session documents store the anonymous auth UID so only the browser that
+    // claimed a session can write that student's progress or submit their score.
+    // No student names are written to Firestore (SOPPA compliance).
+    match /browserAssignments/{code} {
+      function assignmentRef() {
+        return /databases/$(database)/documents/browserAssignments/$(code);
+      }
+      function rosterRef() {
+        return /databases/$(database)/documents/browserAssignments/$(code)/private/roster;
+      }
+      function sessionRef(hash) {
+        return /databases/$(database)/documents/browserAssignments/$(code)/sessions/$(hash);
+      }
+      function assignmentIsOpen() {
+        return get(assignmentRef()).data.isOpen == true;
+      }
+      function hashIsAllowed(hash) {
+        return hash in get(rosterRef()).data.allowedAlternateIDHashes;
+      }
+      function isSessionUIDOwner(hash) {
+        return signedIn()
+          && exists(sessionRef(hash))
+          && get(sessionRef(hash)).data.ownerUID == request.auth.uid;
+      }
+
+      // Any signed-in client can GET to check isOpen; teacher can LIST.
+      allow get: if signedIn();
+      allow list: if signedIn() && resource.data.teacherFirebaseUID == request.auth.uid;
+      allow create: if signedIn()
+        && request.resource.data.teacherFirebaseUID == request.auth.uid
+        && request.resource.data.widgetURL is string
+        && request.resource.data.isOpen is bool;
+      allow update: if signedIn() && resource.data.teacherFirebaseUID == request.auth.uid;
+      allow delete: if signedIn() && resource.data.teacherFirebaseUID == request.auth.uid;
+
+      // ── Private roster (hash list) ───────────────────────────────────────
+      // Teacher-only. The browser never reads this — hash validation happens
+      // server-side in security rule get() calls.
+      match /private/{privateDoc} {
+        allow read, write: if signedIn()
+          && get(assignmentRef()).data.teacherFirebaseUID == request.auth.uid;
+      }
+
+      // ── Sessions ─────────────────────────────────────────────────────────
+      // Document ID = SHA-256 hash of the student's Macintodd ID.
+      // ownerUID = the anonymous Firebase UID that claimed this session.
+      // Atomic create enforces one session per ID. A stale session
+      // (lastActiveAt > 15 min ago) can be reclaimed by any valid ID holder.
+      match /sessions/{sessionHash} {
+        function sessionIsStale() {
+          return request.time > resource.data.lastActiveAt + duration.value(15, 'm');
+        }
+        function isCurrentSessionOwner() {
+          return signedIn() && resource.data.ownerUID == request.auth.uid;
+        }
+
+        allow get: if signedIn();
+        allow list: if signedIn()
+          && get(assignmentRef()).data.teacherFirebaseUID == request.auth.uid;
+        allow create: if signedIn()
+          && assignmentIsOpen()
+          && hashIsAllowed(sessionHash)
+          && request.resource.data.sessionToken is string
+          && request.resource.data.ownerUID == request.auth.uid;
+        allow update: if signedIn()
+          && hashIsAllowed(sessionHash)
+          && request.resource.data.ownerUID == request.auth.uid
+          && (isCurrentSessionOwner() || sessionIsStale() || resource.data.isComplete == true);
+        allow delete: if signedIn()
+          && get(assignmentRef()).data.teacherFirebaseUID == request.auth.uid;
+      }
+
+      // ── Progress ─────────────────────────────────────────────────────────
+      // Document ID = SHA-256 hash of the student's Macintodd ID.
+      // Stores a JSON blob of quiz state (no names) for cross-device resume.
+      // Only the UID that owns this session can read/write progress.
+      match /progress/{sessionHash} {
+        allow get: if isSessionUIDOwner(sessionHash)
+          || (signedIn() && get(assignmentRef()).data.teacherFirebaseUID == request.auth.uid);
+        allow list: if signedIn()
+          && get(assignmentRef()).data.teacherFirebaseUID == request.auth.uid;
+        allow write: if signedIn()
+          && assignmentIsOpen()
+          && isSessionUIDOwner(sessionHash);
+        allow delete: if signedIn()
+          && get(assignmentRef()).data.teacherFirebaseUID == request.auth.uid;
+      }
+
+      // ── Submissions ───────────────────────────────────────────────────────
+      // Final score packets. No names. Only the session UID owner can submit.
+      // Score must be a non-negative integer not exceeding possible.
+      // No updates or deletes — every submission is a permanent record.
+      match /submissions/{submissionID} {
+        function submissionIsValid() {
+          return request.resource.data.alternateIDHash is string
+            && request.resource.data.score is int
+            && request.resource.data.possible is int
+            && request.resource.data.possible > 0
+            && request.resource.data.score >= 0
+            && request.resource.data.score <= request.resource.data.possible;
+        }
+
+        allow get, list: if signedIn()
+          && get(assignmentRef()).data.teacherFirebaseUID == request.auth.uid;
+        allow create: if signedIn()
+          && assignmentIsOpen()
+          && hashIsAllowed(request.resource.data.alternateIDHash)
+          && isSessionUIDOwner(request.resource.data.alternateIDHash)
+          && submissionIsValid();
+        allow update, delete: if false;
+      }
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

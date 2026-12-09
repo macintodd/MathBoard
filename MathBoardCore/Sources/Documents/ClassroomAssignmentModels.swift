@@ -10,6 +10,8 @@ public struct AssignedWidgetSummary: Identifiable, Codable, Hashable {
     public var maxScore: Double
     public var scoreMode: WidgetScoreMode
     public var builtInKind: BuiltInInteractiveKind?
+    /// Set for remote web applet widgets; used to publish browser assignments on lesson assign.
+    public var remoteWebAppletURL: URL?
 
     public init(
         id: UUID = UUID(),
@@ -17,7 +19,8 @@ public struct AssignedWidgetSummary: Identifiable, Codable, Hashable {
         title: String,
         maxScore: Double,
         scoreMode: WidgetScoreMode = .percentAverage,
-        builtInKind: BuiltInInteractiveKind? = nil
+        builtInKind: BuiltInInteractiveKind? = nil,
+        remoteWebAppletURL: URL? = nil
     ) {
         self.id = id
         self.widgetID = widgetID
@@ -25,11 +28,25 @@ public struct AssignedWidgetSummary: Identifiable, Codable, Hashable {
         self.maxScore = max(0, maxScore)
         self.scoreMode = scoreMode
         self.builtInKind = builtInKind
+        self.remoteWebAppletURL = remoteWebAppletURL
     }
 }
 
 extension AssignedWidgetSummary {
     init?(scoreableWidget widget: WidgetObject) {
+        // Remote web applets join the live-progress pipeline with a placeholder
+        // maxScore of 1; the real pointsPossible comes from liveActivityScoreRecord
+        // once the widget sends its first publishState call with totalItems.
+        if let url = widget.remoteWebAppletURL {
+            self.init(
+                widgetID: widget.id,
+                title: widget.name.isEmpty ? "Web Widget" : widget.name,
+                maxScore: 1,
+                builtInKind: nil,
+                remoteWebAppletURL: url
+            )
+            return
+        }
         guard let scoreRecord = widget.activityScoreRecord else { return nil }
         self.init(
             widgetID: widget.id,
@@ -414,6 +431,17 @@ public final class ClassroomAssignmentStore {
     func assignmentHasLocalActivity(_ assignment: ClassroomAssignment) -> Bool {
         widgetResults.contains { $0.assignmentID == assignment.id }
             || localWidgetScores.contains { $0.assignmentID == assignment.id }
+    }
+
+    /// Updates `maxScore` on a single widget summary without touching any other assignment fields.
+    /// Used when browser widget submissions reveal the actual `possible` value, replacing the
+    /// placeholder `maxScore: 1` written at assignment time.
+    func updateWidgetMaxScore(widgetID: UUID, maxScore: Double, forAssignmentID assignmentID: UUID) {
+        guard let assignmentIndex = assignments.firstIndex(where: { $0.id == assignmentID }),
+              let summaryIndex = assignments[assignmentIndex].widgetSummaries.firstIndex(where: { $0.widgetID == widgetID }),
+              assignments[assignmentIndex].widgetSummaries[summaryIndex].maxScore != maxScore else { return }
+        assignments[assignmentIndex].widgetSummaries[summaryIndex].maxScore = maxScore
+        save()
     }
 
     func updateLessonTitle(_ lessonTitle: String, forLessonID lessonID: UUID) {

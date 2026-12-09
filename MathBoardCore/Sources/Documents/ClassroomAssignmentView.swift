@@ -396,6 +396,40 @@ struct LessonAssignmentSheet: View {
                     lessonManifest: lessonManifest
                 )
             }
+
+            // Publish browser widget assignments for any remote web applet widgets.
+            // Groups by URL slug so all classrooms assigned to the same widget share
+            // one Firestore document with a combined student hash list.
+            let browserWidgets: [(slug: String, url: URL, name: String)] = widgetSummaries
+                .compactMap { summary in
+                    guard let url = summary.remoteWebAppletURL else { return nil }
+                    let slug = url.lastPathComponent
+                    guard !slug.isEmpty else { return nil }
+                    return (slug, url, summary.title)
+                }
+            if !browserWidgets.isEmpty {
+                let browserService = BrowserWidgetAssignmentService(teacherUserID: teacherUserID)
+                // All classrooms now assigned to this lesson (new + already existing)
+                let allAssignedClassroomIDs = assignmentStore.assignments(for: lesson.id)
+                    .map(\.classroomID)
+                let allAssignedClassrooms = rosterStore.classrooms
+                    .filter { allAssignedClassroomIDs.contains($0.id) }
+                for widget in browserWidgets {
+                    do {
+                        try await browserService.publishAssignment(
+                            code: widget.slug,
+                            widgetURL: widget.url,
+                            widgetName: widget.name,
+                            classrooms: allAssignedClassrooms
+                        )
+                    } catch {
+                        // Browser widget publishing is non-fatal — the core lesson
+                        // assignment succeeds even if Firestore rules aren't deployed yet.
+                        print("[LessonAssignment] browser widget publish failed for \(widget.slug): \(error)")
+                    }
+                }
+            }
+
             dismiss()
         } catch {
             errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -1295,16 +1329,63 @@ private struct AssignmentReportDetailView: View {
         defer { isRefreshingOnlineScores = false }
 
         do {
-            let results = try await FirebaseClassroomSyncService()
+            // Standard MathBoard widget submissions (classLessonCodes/{code}/submissions)
+            let standardResults = try await FirebaseClassroomSyncService()
                 .fetchSubmissions(classLessonCode: assignment.classLessonCode)
-            let matchingResults = results.filter {
+            let matchingStandard = standardResults.filter {
                 $0.assignmentID == assignment.id && $0.classroomID == assignment.classroomID
             }
-            for result in matchingResults {
+            for result in matchingStandard {
                 try assignmentStore.recordWidgetResult(result)
             }
+            var totalImported = matchingStandard.count
+
+            // Browser widget submissions (browserAssignments/{slug}/submissions)
+            let browserWidgetPairs: [(slug: String, widgetID: UUID)] = assignment.widgetSummaries
+                .compactMap { summary in
+                    guard let url = summary.remoteWebAppletURL else { return nil }
+                    let slug = url.lastPathComponent
+                    return slug.isEmpty ? nil : (slug, summary.widgetID)
+                }
+            if !browserWidgetPairs.isEmpty {
+                let browserService = BrowserWidgetAssignmentService()
+                for (slug, widgetID) in browserWidgetPairs {
+                    let submissions = try await browserService.fetchSubmissions(forCode: slug)
+                    // Update maxScore to the actual possible once we have real submissions.
+                    if let firstPossible = submissions.first.flatMap({ $0.possible > 0 ? $0.possible : nil }) {
+                        assignmentStore.updateWidgetMaxScore(
+                            widgetID: widgetID,
+                            maxScore: Double(firstPossible),
+                            forAssignmentID: assignment.id
+                        )
+                    }
+                    for sub in submissions {
+                        guard sub.possible > 0 else { continue }
+                        guard let student = classroom.students.first(where: { s in
+                            let raw = s.alternateStudentID
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                                .lowercased()
+                            return BrowserWidgetAssignmentService.identifierHash(for: raw) == sub.alternateIDHash
+                        }) else { continue }
+                        let result = StudentWidgetResult(
+                            assignmentID: assignment.id,
+                            classroomID: assignment.classroomID,
+                            studentID: student.id,
+                            widgetID: widgetID,
+                            numberCorrectFirstTry: sub.score,
+                            numberCorrectAfterRetry: 0,
+                            longestStreak: 0,
+                            finalPercentScore: sub.percentScore ?? 0,
+                            submittedAt: sub.submittedAt
+                        )
+                        try assignmentStore.recordWidgetResult(result)
+                        totalImported += 1
+                    }
+                }
+            }
+
             statusMessage = AssignmentReportStatusMessage(
-                message: "Imported \(matchingResults.count) online score \(matchingResults.count == 1 ? "submission" : "submissions")."
+                message: "Imported \(totalImported) online score \(totalImported == 1 ? "submission" : "submissions")."
             )
         } catch {
             statusMessage = AssignmentReportStatusMessage(
